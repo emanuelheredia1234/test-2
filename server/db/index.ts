@@ -70,6 +70,19 @@ async function openPglite(dataDir: string | null, durable: boolean): Promise<Db>
 
 // ───────────────────────────────────────────────────────────── PostgreSQL
 
+/** true for a server on this machine or reached through a unix socket (no TLS needed). */
+export function isLocalDatabaseHost(url: string): boolean {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (host === '' || host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+    const socketHost = u.searchParams.get('host');
+    return Boolean(socketHost && socketHost.startsWith('/'));
+  } catch {
+    return false;
+  }
+}
+
 async function openPostgres(url: string): Promise<Db> {
   const pgModule = await import('pg');
   const { Pool, types } = pgModule.default ?? pgModule;
@@ -78,13 +91,15 @@ async function openPostgres(url: string): Promise<Db> {
   // numeric → number
   types.setTypeParser(1700, (v: string) => Number(v));
 
-  const needsSsl = !/localhost|127\.0\.0\.1|sslmode=disable/i.test(url);
+  // A remote server without an explicit sslmode gets verified TLS. Servers with a self-signed certificate need
+  // `?sslmode=no-verify` in DATABASE_URL; `?sslmode=disable` turns TLS off (private networks).
+  const local = isLocalDatabaseHost(url);
   const pool = new Pool({
     connectionString: url,
     max: 5,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 15_000,
-    ...(needsSsl && !/sslmode=/i.test(url) ? { ssl: { rejectUnauthorized: false } } : {}),
+    ...(!local && !/[?&]sslmode=/i.test(url) ? { ssl: { rejectUnauthorized: true } } : {}),
   });
   pool.on('error', (err: Error) => log.warn('idle postgres client error', err.message));
 

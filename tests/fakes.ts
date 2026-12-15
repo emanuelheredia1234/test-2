@@ -12,6 +12,7 @@ import type {
   TabInfo,
 } from '../shared/types';
 import type { Supervisor } from '../server/agent/types';
+import type { Config } from '../server/config';
 import type {
   ActionResult,
   BrowserController,
@@ -456,8 +457,8 @@ export interface TestDeps extends Deps {
  *   const deps = await createTestDeps();
  *   deps.marketing = createMarketingService({ ...deps });
  */
-export async function createTestDeps(): Promise<TestDeps> {
-  const base = await createTestBase();
+export async function createTestDeps(overrides: Partial<Config> = {}): Promise<TestDeps> {
+  const base = await createTestBase(overrides);
   const brain = new FakeBrain();
   const browser = new FakeBrowser();
   const publicBaseUrl = () => base.config.publicBaseUrl ?? 'http://localhost:5000';
