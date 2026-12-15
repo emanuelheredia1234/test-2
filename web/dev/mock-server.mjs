@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRouter, HttpError, notFound, parseBody } from './mock/http.mjs';
 import { createLiveHub } from './mock/live.mjs';
+import { registerBrainSettings } from './mock/routes-brain-settings.mjs';
 import { registerCore } from './mock/routes-core.mjs';
 import { registerSelling } from './mock/routes-selling.mjs';
 import { startSimulation, tick } from './mock/sim.mjs';
@@ -68,6 +69,7 @@ export async function startMockServer(options = {}) {
   } = options;
   const root = path.resolve(webDir);
   const router = createRouter();
+  registerBrainSettings(router); // before core: first match wins
   registerCore(router);
   registerSelling(router);
   const sseClients = new Set();

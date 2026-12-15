@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, ExternalLink, KeyRound } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import type { ProviderId, ProviderStatus } from '../../../../shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { useAsyncAction } from '../../lib/hooks';
@@ -21,15 +21,19 @@ export function ProviderKeyCard({
   provider,
   onChange,
   recommended,
+  footer,
 }: {
   provider: ProviderStatus;
   onChange: (next: ProviderStatus) => void;
   recommended?: boolean;
+  /** Extra content at the bottom of the card (Settings adds a key test there). */
+  footer?: ReactNode;
 }) {
   const [editing, setEditing] = useState(false);
   const [key, setKey] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const remove = useAsyncAction(() => api.providers.removeKey(provider.id), { errorPrefix: 'Could not remove the key' });
   const showForm = !provider.configured || editing;
   const inputId = `key-${provider.id}`;
@@ -134,24 +138,41 @@ export function ProviderKeyCard({
             <ExternalLink className="size-3.5" aria-hidden />
           </a>
         </form>
+      ) : provider.source === 'app' && confirmRemove ? (
+        <div role="group" aria-label="Confirm removal" className="flex flex-col gap-2 rounded-control bg-bad-soft p-3">
+          <p className="text-sm text-ink">
+            Remove the {provider.label} key? The agent stops using {provider.label.replace(/\s*\(.*\)$/, '')} until you add a key again.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="danger"
+              loading={remove.busy}
+              autoFocus
+              onClick={async () => {
+                const next = await remove.run();
+                setConfirmRemove(false);
+                if (next) onChange(next);
+              }}
+            >
+              Remove key
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(false)} disabled={remove.busy}>
+              Keep it
+            </Button>
+          </div>
+        </div>
       ) : provider.source === 'app' ? (
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => setEditing(true)}>
             Replace key
           </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            loading={remove.busy}
-            onClick={async () => {
-              const next = await remove.run();
-              if (next) onChange(next);
-            }}
-          >
+          <Button size="sm" variant="danger" onClick={() => setConfirmRemove(true)}>
             Remove
           </Button>
         </div>
       ) : null}
+      {footer}
     </div>
   );
 }

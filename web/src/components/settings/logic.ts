@@ -1,0 +1,165 @@
+import type {
+  AccountEntry,
+  ModelChoice,
+  ModelInfo,
+  ModelRole,
+  ProviderId,
+  ProviderStatus,
+  Run,
+} from '../../../../shared/types';
+
+/**
+ * Which providers serve a role when the owner has not pinned a model, best first. Mirrors the server's
+ * ROLE_PREFERENCE (server/llm/providers.ts), which is not part of the shared contract.
+ */
+export const ROLE_PREFERENCE: Record<ModelRole, readonly ProviderId[]> = {
+  agent: ['anthropic', 'openai', 'google'],
+  fast: ['anthropic', 'google', 'openai'],
+  research: ['google', 'anthropic', 'openai'],
+  image: ['google', 'openai'],
+};
+
+export const ROLE_TEXT: Record<ModelRole, { label: string; body: string }> = {
+  agent: { label: 'Agent', body: 'Drives the browser and does the work. Use your strongest model here.' },
+  fast: { label: 'Fast helper', body: 'Quick, cheap calls: summaries, sorting, short drafts.' },
+  research: { label: 'Research', body: 'Web searches and longer research reports.' },
+  image: { label: 'Images', body: 'Pictures for posts and landing pages.' },
+};
+
+/** The model the server would use for `role` without a pin: the first configured provider in preference order. */
+export function autoModel(role: ModelRole, providers: readonly ProviderStatus[]): ModelChoice | null {
+  for (const id of ROLE_PREFERENCE[role]) {
+    const p = providers.find((x) => x.id === id);
+    const model = p?.configured ? p.defaults[role] : undefined;
+    if (p && model) return { provider: p.id, model };
+  }
+  return null;
+}
+
+/**
+ * What actually runs for `role`: the pin when its provider has a key, else automatic. `ignoredPin` is true when
+ * a pin exists but cannot be used (its provider has no key), so the screen can say so.
+ */
+export function effectiveModel(
+  role: ModelRole,
+  pinned: ModelChoice | null | undefined,
+  providers: readonly ProviderStatus[],
+): { choice: ModelChoice | null; pinned: boolean; ignoredPin: boolean } {
+  if (pinned && providers.some((p) => p.id === pinned.provider && p.configured)) {
+    return { choice: pinned, pinned: true, ignoredPin: false };
+  }
+  return { choice: autoModel(role, providers), pinned: false, ignoredPin: Boolean(pinned) };
+}
+
+/** Select values: '' = automatic, otherwise "provider:model". */
+export function encodeChoice(choice: ModelChoice | null | undefined): string {
+  return choice ? `${choice.provider}:${choice.model}` : '';
+}
+
+const PROVIDERS: readonly ProviderId[] = ['anthropic', 'openai', 'google'];
+
+export function decodeChoice(value: string): ModelChoice | null {
+  const at = value.indexOf(':');
+  if (at <= 0) return null;
+  const provider = value.slice(0, at) as ProviderId;
+  const model = value.slice(at + 1);
+  return PROVIDERS.includes(provider) && model ? { provider, model } : null;
+}
+
+/** Models that fit a role: image models for "image", text/tool models for the rest. */
+export function modelsForRole(role: ModelRole, models: readonly ModelInfo[]): ModelInfo[] {
+  const fit = models.filter((m) => (role === 'image' ? m.image === true : m.image !== true));
+  // Never offer text models for images; for text jobs, an unlabelled catalogue is better than none.
+  return fit.length || role === 'image' ? fit : [...models];
+}
+
+/** Lenient number parsing for phone keyboards ("12,5", " $8 "); null when it is not a number in [min, max]. */
+export function parseAmount(input: string, min: number, max: number): number | null {
+  const cleaned = input.trim().replace(/^\$/, '').replace(/\s/g, '').replace(',', '.');
+  if (!cleaned || !/^\d*\.?\d+$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n >= min && n <= max ? n : null;
+}
+
+export function parseWholeNumber(input: string, min: number, max: number): number | null {
+  const n = parseAmount(input, min, max);
+  return n !== null && Number.isInteger(n) ? n : null;
+}
+
+/** One entry per non-empty line, trimmed, without duplicates. */
+export function parseLines(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const v = line.trim();
+    if (v && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+/** "https://www.Facebook.com/login" → "facebook.com"; null when it is not a plausible domain. */
+export function normalizeDomain(input: string): string | null {
+  const raw = input.trim().toLowerCase();
+  if (!raw) return null;
+  let host = raw;
+  try {
+    host = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(raw) ? raw : `https://${raw}`).hostname;
+  } catch {
+    return null;
+  }
+  host = host.replace(/^www\./, '');
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) ? host : null;
+}
+
+/** The remote browser address must be a CDP endpoint: ws://, wss://, http:// or https://. */
+export function isRemoteBrowserUrl(input: string): boolean {
+  const v = input.trim();
+  if (!/^(wss?|https?):\/\//i.test(v)) return false;
+  try {
+    return Boolean(new URL(v).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export interface ModelCost {
+  provider: ProviderId | null;
+  model: string | null;
+  costUsd: number;
+  runs: number;
+}
+
+/** Spend per model across runs, most expensive first. Runs without a model are grouped as unknown. */
+export function costByModel(runs: readonly Run[]): ModelCost[] {
+  const map = new Map<string, ModelCost>();
+  for (const r of runs) {
+    const key = `${r.provider ?? ''}:${r.model ?? ''}`;
+    const row = map.get(key) ?? { provider: r.provider, model: r.model, costUsd: 0, runs: 0 };
+    row.costUsd += Number.isFinite(r.costUsd) ? r.costUsd : 0;
+    row.runs += 1;
+    map.set(key, row);
+  }
+  return [...map.values()].filter((r) => r.costUsd > 0 || r.runs > 0).sort((a, b) => b.costUsd - a.costUsd || b.runs - a.runs);
+}
+
+export const ACCOUNT_STATUS_TEXT: Record<AccountEntry['status'], string> = {
+  active: 'Signed in',
+  needs_login: 'Needs sign-in',
+  needs_verification: 'Needs verification',
+  blocked: 'Blocked',
+};
+
+/** Accounts needing the owner first, then by site. */
+export function sortAccounts(list: readonly AccountEntry[]): AccountEntry[] {
+  const rank = (a: AccountEntry) => (a.status === 'active' ? 1 : 0);
+  return [...list].sort((a, b) => rank(a) - rank(b) || a.site.localeCompare(b.site) || a.label.localeCompare(b.label));
+}
+
+/** A clean axis maximum (1, 2, 2.5 or 5 × 10^n) at or above `value`, and its tick step. */
+export function niceScale(value: number, ticks = 4): { max: number; step: number } {
+  if (!Number.isFinite(value) || value <= 0) return { max: 1, step: 1 / ticks };
+  const raw = value / ticks;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw - 1e-12) ?? 10 * mag;
+  const max = Math.ceil(value / step - 1e-9) * step;
+  return { max: Number(max.toPrecision(12)), step: Number(step.toPrecision(12)) };
+}

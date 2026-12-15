@@ -144,9 +144,19 @@ export function messages(now) {
   ];
 }
 
+/** What each fixture lead submitted beyond name/e-mail/message (same shape as the real server: extra fields + origin). */
+export const LEAD_DATA = {
+  led_000001: { page: 'sprout-planner', channel: 'reddit', link: 'rd-beds', 'garden size': 'Two 4×8 ft raised beds', zone: '6b' },
+  led_000002: { page: 'sprout-planner', channel: 'reddit', link: 'rd-tomato' },
+  led_000003: { channel: 'email', organisation: 'Allotment Society North', members: '30', 'preferred contact': 'E-mail, weekday mornings' },
+  led_000004: { page: 'sprout-planner', channel: 'pinterest', link: 'pin-march', zone: '8a' },
+  led_000005: { page: 'sprout-planner', channel: 'direct' },
+  led_000006: { page: 'sprout-planner', channel: 'reddit', link: 'rd-beds' },
+};
+
 export function leads(now) {
   const l = (id, name, email, minutes, status, source, message, value = null) => ({
-    id, campaignId: 'cmp_sprout0001', name, email, phone: '', message, source, status, value, notes: '', data: {},
+    id, campaignId: 'cmp_sprout0001', name, email, phone: '', message, source, status, value, notes: '', data: LEAD_DATA[id] ?? {},
     createdAt: ago(now, minutes), updatedAt: ago(now, minutes),
   });
   return [
@@ -239,4 +249,80 @@ export function metricSeries(now, seed) {
     out.push({ day, views, clicks, leads: leadCount, conversions: sales, revenue: sales * 19, costUsd: Math.round((1.5 + rand() * 3) * 100) / 100 });
   }
   return out;
+}
+
+/** Stored step logs for the finished fixture runs, so run details show a realistic history. */
+export function pastSteps(now) {
+  const make = (runId, endMinutes, defs) =>
+    [runId, defs.map(([note, tool, args, ok = true, result = 'Done', url = null], i) => ({
+      id: `stp_${runId.slice(4, 10)}h${i}`, runId, index: i + 1, note, actions: [{ tool, args, ok, result }], url,
+      costUsd: 0.02 + (i % 3) * 0.015, createdAt: ago(now, endMinutes + (defs.length - i) * 1.3),
+    }))];
+  const site = 'https://sproutplanner.example/';
+  const onboard = [
+    ['Open the product website to learn what is being sold.', 'navigate', { url: site }, true, 'Loaded "Sprout Planner – printable garden planner"', site],
+    ['Read the home page: a $19 printable planner for vegetable gardeners.', 'read_page', {}, true, 'Read 1,240 words', site],
+    ['Open the pricing section.', 'click', { index: 14, label: 'Pricing' }, true, 'Scrolled to #pricing', `${site}#pricing`],
+    ['Read the uploaded sample PDF for features and tone.', 'read_file', { name: 'sprout-planner-sample.pdf' }, true, 'Read 18 pages', null],
+    ['Look up how competitors price printable planners.', 'web_search', { query: 'printable vegetable garden planner price' }, true, '10 results', null],
+    ['Compare three competitor planners.', 'read_page', { url: 'https://example.org/best-garden-planners-2026' }, true, 'Read 2,310 words', 'https://example.org/best-garden-planners-2026'],
+    ['Note the main objection: free calendars exist.', 'save_memory', { kind: 'fact', title: 'Main objection: free calendars' }, true, 'Saved', null],
+    ['Check which subreddits discuss garden planning.', 'web_search', { query: 'reddit vegetable garden planning beginners' }, true, '10 results', null],
+    ['Write the product brief.', 'update_brief', { fields: ['oneLiner', 'audience', 'painPoints', 'benefits', 'pricing', 'objections'] }, true, 'Brief saved', null],
+    ['Draft the go-to-market strategy: Reddit, Pinterest, garden centres.', 'update_strategy', { length: 1840 }, true, 'Strategy saved', null],
+    ['Create the first task: landing page with an e-mail capture.', 'create_task', { title: 'Build the planner landing page with an e-mail capture', priority: 95 }, true, 'Task created', null],
+    ['Create a task to answer planning questions on Reddit.', 'create_task', { title: 'Answer planning questions on r/gardening with a useful tip', priority: 80 }, true, 'Task created', null],
+    ['Create a task for a spring-sowing carousel on Instagram.', 'create_task', { title: 'Post a spring-sowing carousel on Instagram', priority: 75 }, true, 'Task created', null],
+    ['Create a task for a sowing calendar article.', 'create_task', { title: 'Write a "Spring sowing calendar" article', priority: 70 }, true, 'Task created', null],
+    ['Create a task to research Pinterest group boards.', 'create_task', { title: 'Research Pinterest group boards for garden planners', priority: 65 }, true, 'Task created', null],
+    ['Create a review task for the end of week one.', 'create_task', { title: 'Review week-one results and rebalance channels', priority: 60 }, true, 'Task created', null],
+    ['Ask the owner whether printed copies ship.', 'ask_owner', { question: 'Do you ship printed copies?' }, true, 'Message sent', null],
+    ['Finish onboarding with a summary for the owner.', 'finish', { summary: 'Brief built, strategy written, 7 tasks created.' }, true, 'Finished', null],
+  ];
+  const landing = [
+    ['Check the brief for the offer: free sowing calendar for an e-mail.', 'read_brief', {}, true, 'Read', null],
+    ['Write the landing page headline and three benefits.', 'think', {}, true, 'Done', null],
+    ['Build the page HTML with a sign-up form.', 'save_page', { slug: 'sprout-planner', title: 'Sprout Planner: sow at the right time, every time', bytes: 18342 }, true, 'Saved as draft', null],
+    ['Open the draft to check it on a phone-sized screen.', 'navigate', { url: 'https://rainmaker.example/p/sprout-planner' }, true, 'Loaded', 'https://rainmaker.example/p/sprout-planner'],
+    ['The form button is below the fold on phones; move it up.', 'save_page', { slug: 'sprout-planner', bytes: 18120 }, true, 'Saved', null],
+    ['Publish the page.', 'publish_page', { slug: 'sprout-planner' }, true, 'Published', null],
+    ['Create a tracked link for the buy button.', 'create_link', { label: 'Landing page: buy button', channel: 'landing-page', target: 'https://sproutplanner.example/buy' }, true, 'Created /r/lp-buy', null],
+    ['Create a tracked link for Reddit answers about tomatoes.', 'create_link', { label: 'Reddit: tomato timing answer', channel: 'reddit' }, true, 'Created /r/rd-tomato', null],
+    ['Create a tracked link for Reddit answers about raised beds.', 'create_link', { label: 'Reddit: raised bed layouts', channel: 'reddit' }, true, 'Created /r/rd-beds', null],
+    ['Test the sign-up form with a test address.', 'type', { index: 7, text: 'test@example.com' }, true, 'Typed', 'https://rainmaker.example/p/sprout-planner'],
+    ['Submit the test form.', 'click', { index: 8, label: 'Send me the calendar' }, true, 'Thank-you message shown', 'https://rainmaker.example/p/sprout-planner?thanks=1'],
+    ['Delete the test lead.', 'delete_lead', { email: 'test@example.com' }, true, 'Deleted', null],
+    ['Save a lesson about above-the-fold forms on phones.', 'save_memory', { kind: 'lesson', title: 'Keep the form above the fold on phones' }, true, 'Saved', null],
+    ['Finish: landing page live with lead form and three tracked links.', 'finish', { summary: 'Landing page published with lead form.' }, true, 'Finished', null],
+  ];
+  const review = [
+    ['Load the last 7 days of results.', 'get_metrics', { days: 7 }, true, '987 visits, 224 clicks, 18 leads, 4 sales', null],
+    ['Break clicks down by channel.', 'get_metrics', { days: 7, by: 'channel' }, true, 'Reddit 184 · Pinterest 61 · direct 38', null],
+    ['Reddit brings about 70% of sign-ups.', 'think', {}, true, 'Done', null],
+    ['Read the lessons saved this week.', 'search_memory', { kind: 'lesson', q: 'reddit' }, true, '3 lessons', null],
+    ['Facebook groups need admin approval; drop them for now.', 'update_task', { id: 'tsk_fbgrp0008', status: 'cancelled' }, true, 'Updated', null],
+    ['Move the Pinterest research up the backlog.', 'update_task', { id: 'tsk_pins00007', priority: 70 }, true, 'Updated', null],
+    ['Rewrite the strategy section "This week".', 'update_strategy', { length: 1920 }, true, 'Strategy saved', null],
+    ['Save a lesson: specific dates beat generic advice.', 'save_memory', { kind: 'lesson', title: 'Specific dates beat generic advice on Reddit' }, true, 'Saved', null],
+    ['Finish the review.', 'finish', { summary: 'Reddit brings 70% of sign-ups; moved Pinterest up, paused Facebook groups.' }, true, 'Finished', null],
+  ];
+  const fb = [
+    ['Open the local gardening group on Facebook.', 'navigate', { url: 'https://www.facebook.com/groups/northgardeners' }, true, 'Loaded', 'https://www.facebook.com/groups/northgardeners'],
+    ['Read the group rules before posting.', 'read_page', {}, true, 'Rule 3: posts with links need admin approval', 'https://www.facebook.com/groups/northgardeners/about'],
+    ['Write the post with the planner link.', 'type', { index: 22, text: 'Spring is close! I made a free sowing calendar that works out dates from your last frost…' }, true, 'Typed', 'https://www.facebook.com/groups/northgardeners'],
+    ['Click Post.', 'click', { index: 31, label: 'Post' }, false, 'A dialog says: "Your post is pending admin approval"', 'https://www.facebook.com/groups/northgardeners'],
+    ['Message the admin to ask for approval.', 'click', { index: 12, label: 'Message admin' }, false, 'Messaging is limited for new accounts', 'https://www.facebook.com/groups/northgardeners'],
+    ['Give up on this group for now and note why.', 'finish', { status: 'failed', reason: 'Posting requires admin approval' }, true, 'Finished', null],
+  ];
+  const chat = [
+    ['Read the owner\'s question about printed copies.', 'read_messages', {}, true, '1 new message', null],
+    ['Answer from the saved fact about printed copies.', 'reply', { length: 214 }, true, 'Sent', null],
+  ];
+  return [
+    make('run_onboard03', 60 * 24 * 6 - 22, onboard),
+    make('run_landing04', 60 * 24 * 5 - 40, landing),
+    make('run_review002', 60 * 20, review),
+    make('run_fbgroup06', 60 * 26, fb),
+    make('run_chat00005', 60 * 3, chat),
+  ];
 }

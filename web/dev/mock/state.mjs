@@ -52,7 +52,7 @@ export function createState({ scenario = 'ready', password = 'demo-password', se
     files: ready ? fx.files(now) : [],
     tasks: ready ? fx.tasks(now) : [],
     runs: ready ? fx.runs(now) : [],
-    steps: new Map(ready ? [['run_current01', fx.stepsFor(now, 'run_current01', 7)]] : []),
+    steps: new Map(ready ? [['run_current01', fx.stepsFor(now, 'run_current01', 7)], ...fx.pastSteps(now)] : []),
     help: ready ? fx.help(now) : [],
     messages: ready ? fx.messages(now) : [],
     leads: ready ? fx.leads(now) : [],
@@ -168,7 +168,7 @@ export function emitStatus(s) {
 
 /** Builds /api/metrics for a campaign (or all) over `days`, with the previous period for deltas. */
 export function metrics(s, campaignId, days) {
-  const n = Math.max(1, Math.min(30, days || 7));
+  const n = Math.max(1, Math.min(365, days || 7));
   const sets = campaignId ? [s.series.get(campaignId) ?? []] : [...s.series.values()];
   const keys = ['views', 'clicks', 'leads', 'conversions', 'revenue', 'costUsd'];
   const zero = () => Object.fromEntries(keys.map((k) => [k, 0]));

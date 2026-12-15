@@ -1,4 +1,4 @@
-import { AlarmClock, ArrowRight, CircleAlert, MonitorPlay, Square } from 'lucide-react';
+import { AlarmClock, ArrowRight, CircleAlert, CircleStop, MonitorPlay } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { AgentStatus } from '../../../../shared/types';
 import { api } from '../../lib/api';
@@ -133,7 +133,7 @@ export function StatusHero() {
               <MonitorPlay className="size-4" aria-hidden />
               Watch live
             </Link>
-            <Button icon={Square} onClick={() => void stop.run()} loading={stop.busy}>
+            <Button icon={CircleStop} onClick={() => void stop.run()} loading={stop.busy}>
               Stop this run
             </Button>
           </>
