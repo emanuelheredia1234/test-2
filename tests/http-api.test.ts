@@ -51,12 +51,14 @@ describe('app state, settings, providers, agent', () => {
     const state = await json<AppState>('GET', '/api/state');
     expect(state.appName).toBe('Rainmaker');
     expect(state.publicBaseUrl).toBe('http://localhost:5000');
-    expect(state.storage).toEqual({ kind: 'pglite', durable: false });
+    // The suite runs on in-memory PGlite, or on a real server when TEST_DATABASE_URL is set.
+    const realPostgres = Boolean(process.env.TEST_DATABASE_URL?.trim());
+    expect(state.storage).toEqual(realPostgres ? { kind: 'postgres', durable: true } : { kind: 'pglite', durable: false });
     expect(state.agent.phase).toBe('idle');
     expect(state.browser.mode).toBe('local');
     expect(state.providers).toHaveLength(3);
     expect(state.warnings.join('\n')).toMatch(/No AI provider key/);
-    expect(state.warnings.join('\n')).toMatch(/wiped when the app is redeployed/);
+    if (!realPostgres) expect(state.warnings.join('\n')).toMatch(/wiped when the app is redeployed/);
     expect(state.warnings.join('\n')).not.toMatch(/APP_SECRET/);
     deps.brain.providerList = ['google'];
     const after = await json<AppState>('GET', '/api/state');

@@ -113,8 +113,10 @@ async function failed(env: CycleEnv, campaign: Campaign, state: OnboardingState,
 
   // Do not block the campaign forever: start with what we have.
   const brief = campaign.brief ?? fallbackBrief(campaign, truncate(oneLine(reason), 200));
-  const updated = (await deps.repos.campaigns.update(campaign.id, { brief, onboardedAt: env.now() })) ?? { ...campaign, brief };
+  // Tasks first, the onboarded mark last: a crash in between repeats this step instead of leaving an empty backlog.
+  const updated = (await deps.repos.campaigns.update(campaign.id, { brief })) ?? { ...campaign, brief };
   const defaults = await addDefaultTasks(deps, updated);
+  await deps.repos.campaigns.update(campaign.id, { onboardedAt: env.now() });
   env.memo.onboarding.delete(campaign.id);
   await emitLog(deps, `Onboarding of "${campaign.name}" did not complete after ${MAX_ONBOARD_FAILURES} attempts; starting with ${defaults.length} default tasks`, 'warn', campaign.id, {
     reason: truncate(reason, 500),

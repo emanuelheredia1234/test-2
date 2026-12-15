@@ -167,7 +167,7 @@ describe('phase decisions', () => {
     sup.start();
     const s = await phase('error');
     expect(s.lastError).toBe('database hiccup');
-    expect(events.some((e) => e.type === 'log' && e.level === 'error' && e.title.includes('database hiccup'))).toBe(true);
+    await until(() => events.some((e) => e.type === 'log' && e.level === 'error' && e.title.includes('database hiccup')), 'the error log event');
     sup.wake();
     const ok = await phase('no_campaign');
     expect(ok.lastError).toBeNull();
@@ -177,9 +177,10 @@ describe('phase decisions', () => {
     await setup();
     sup.start();
     await phase('no_campaign');
-    const phases = events.filter((e) => e.type === 'agent.status').map((e) => (e.data as unknown as AgentStatus).phase);
-    expect(phases).toContain('starting');
-    expect(phases).toContain('no_campaign');
+    const phases = () => events.filter((e) => e.type === 'agent.status').map((e) => (e.data as unknown as AgentStatus).phase);
+    // Status events are published after the phase changes, so wait for them instead of reading at once.
+    await until(() => phases().includes('no_campaign'), 'the no_campaign status event');
+    expect(phases()).toContain('starting');
   });
 });
 
@@ -291,8 +292,10 @@ describe('onboarding', () => {
     expect(done.brief?.unknowns[0]).toContain('model unavailable');
     expect(calls.some((o) => o.kind === 'onboard')).toBe(false);
     expect((await deps.repos.tasks.list({ campaignId: c.id })).length).toBeGreaterThanOrEqual(5);
-    const messages = await deps.repos.messages.list({ campaignId: c.id });
-    expect(messages.some((m) => m.role === 'agent' && m.content.includes('could not finish onboarding'))).toBe(true);
+    await until(
+      async () => (await deps.repos.messages.list({ campaignId: c.id })).some((m) => m.role === 'agent' && m.content.includes('could not finish onboarding')),
+      'the onboarding message to the owner',
+    );
   });
 });
 
