@@ -14,7 +14,7 @@ import path from 'node:path';
 import type { CDPSession, Page } from 'playwright-core';
 import { connectRemote, findChromium, launchLocal, proxyFromEnv, redactEndpoint, redactUrls, type LaunchedBrowser } from './browser/launch';
 import { loadConfig, type Config } from './config';
-import { isLocalDatabaseHost } from './db';
+import { withPostgresTlsFallback } from './db';
 import { MIGRATIONS } from './db/schema';
 import { DEFAULT_FACTORIES, PROVIDER_LABELS } from './llm/providers';
 import { setLogLevel } from './util/log';
@@ -132,10 +132,26 @@ async function checkDatabase(config: Config): Promise<void> {
   }
   const pgModule = await import('pg');
   const { Client } = pgModule.default ?? pgModule;
-  const ssl = !isLocalDatabaseHost(url) && !/[?&]sslmode=/i.test(url) ? { ssl: { rejectUnauthorized: true } } : {};
-  const client = new Client({ connectionString: url, connectionTimeoutMillis: 15_000, ...ssl });
+  type PgClient = InstanceType<typeof Client>;
+  let client: PgClient | null = null;
+  let downgraded = false;
   try {
-    await client.connect();
+    client = await withPostgresTlsFallback(
+      url,
+      async (options) => {
+        const candidate = new Client({ ...options, connectionTimeoutMillis: 15_000 });
+        try {
+          await candidate.connect();
+          return candidate;
+        } catch (err) {
+          await candidate.end().catch(() => undefined);
+          throw err;
+        }
+      },
+      () => {
+        downgraded = true;
+      },
+    );
     const version = (await client.query('show server_version')).rows[0]?.server_version as string | undefined;
     let applied = 0;
     try {
@@ -144,7 +160,7 @@ async function checkDatabase(config: Config): Promise<void> {
       applied = 0; // first boot has not happened yet
     }
     const schema = applied === 0 ? 'empty (the server creates the tables on first start)' : applied >= MIGRATIONS.length ? 'schema up to date' : `schema at ${applied}/${MIGRATIONS.length} (the server upgrades it on start)`;
-    report({ level: 'ok', name: 'Database', detail: `PostgreSQL ${version ?? ''} at ${where}, ${schema}` });
+    report({ level: 'ok', name: 'Database', detail: `PostgreSQL ${version ?? ''} at ${where}, ${schema}${downgraded ? ' (private network, no TLS offered by the server)' : ''}` });
   } catch (err) {
     const message = errorMessage(err);
     const tlsHint = /does not support SSL/i.test(message)
@@ -154,7 +170,7 @@ async function checkDatabase(config: Config): Promise<void> {
         : 'Check DATABASE_URL (host, user, password, database name).';
     report({ level: 'fail', name: 'Database', detail: `cannot connect to PostgreSQL at ${where} (${redactUrls(message)})`, fix: tlsHint });
   } finally {
-    await client.end().catch(() => undefined);
+    await client?.end().catch(() => undefined);
   }
 }
 

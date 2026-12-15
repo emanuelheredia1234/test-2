@@ -83,6 +83,64 @@ export function isLocalDatabaseHost(url: string): boolean {
   }
 }
 
+/**
+ * true for a host that can only be reached on a private network: a single-label service name (for example the
+ * database of a Replit workspace or a container network), an internal domain, or a private or link-local address.
+ */
+export function isPrivateDatabaseHost(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!host) return false;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (host.includes(':')) return /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
+  if (!host.includes('.')) return true;
+  return /\.(internal|local|localdomain|lan|svc|cluster\.local)$/.test(host);
+}
+
+export interface PostgresConnectOptions {
+  connectionString: string;
+  ssl?: false | { rejectUnauthorized: boolean };
+}
+
+/**
+ * How to connect when DATABASE_URL does not say: a server on this machine needs no TLS, every other server gets
+ * verified TLS. An explicit `sslmode` in the URL always wins: `?sslmode=no-verify` accepts a self-signed
+ * certificate and `?sslmode=disable` turns TLS off.
+ */
+export function postgresOptions(url: string): PostgresConnectOptions {
+  if (isLocalDatabaseHost(url) || /[?&]sslmode=/i.test(url)) return { connectionString: url };
+  return { connectionString: url, ssl: { rejectUnauthorized: true } };
+}
+
+/**
+ * Runs `attempt` with the options from postgresOptions. When a server on a private network answers that it does
+ * not offer TLS at all, tries once more without TLS; a server on a public address is never downgraded.
+ */
+export async function withPostgresTlsFallback<T>(
+  url: string,
+  attempt: (options: PostgresConnectOptions) => Promise<T>,
+  warn: (message: string) => void = (message) => log.warn(message),
+): Promise<T> {
+  const options = postgresOptions(url);
+  try {
+    return await attempt(options);
+  } catch (err) {
+    const noTls = /does not support SSL/i.test(err instanceof Error ? err.message : String(err));
+    if (!options.ssl || !noTls || !isPrivateDatabaseHost(url)) throw err;
+    warn('the PostgreSQL server does not offer TLS; connecting without it because it is on a private network (add ?sslmode=disable to DATABASE_URL to make this explicit)');
+    return attempt({ connectionString: url, ssl: false });
+  }
+}
+
 async function openPostgres(url: string): Promise<Db> {
   const pgModule = await import('pg');
   const { Pool, types } = pgModule.default ?? pgModule;
@@ -91,15 +149,15 @@ async function openPostgres(url: string): Promise<Db> {
   // numeric → number
   types.setTypeParser(1700, (v: string) => Number(v));
 
-  // A remote server without an explicit sslmode gets verified TLS. Servers with a self-signed certificate need
-  // `?sslmode=no-verify` in DATABASE_URL; `?sslmode=disable` turns TLS off (private networks).
-  const local = isLocalDatabaseHost(url);
-  const pool = new Pool({
-    connectionString: url,
-    max: 5,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 15_000,
-    ...(!local && !/[?&]sslmode=/i.test(url) ? { ssl: { rejectUnauthorized: true } } : {}),
+  const pool = await withPostgresTlsFallback(url, async (options) => {
+    const candidate = new Pool({ ...options, max: 5, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 15_000 });
+    try {
+      await candidate.query('SELECT 1');
+      return candidate;
+    } catch (err) {
+      await candidate.end().catch(() => undefined);
+      throw err;
+    }
   });
   pool.on('error', (err: Error) => log.warn('idle postgres client error', err.message));
 
