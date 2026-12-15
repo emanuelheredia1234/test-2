@@ -3,6 +3,7 @@ import type { PageElement } from './types';
 import type { UrlGuard } from './guard';
 import { evaluateHandleIn } from './page-probes';
 import { scanFrame, type FrameScan, type RawElement, type ScanResult } from './page-scripts';
+import { concealElements, scrubSecrets } from './secrets';
 
 const MAX_FRAMES = 12;
 const PER_FRAME_LIMIT = 800;
@@ -69,6 +70,8 @@ export interface ScanOutcome {
   scroll: { x: number; y: number; pageHeight: number; atBottom: boolean };
   frames: FrameRef[];
   refs: Map<number, ElementRef>;
+  /** A password is shown in clear in the viewport (a "show password" toggle): no screenshot may be sent. */
+  revealed: boolean;
 }
 
 interface FramePlan {
@@ -195,7 +198,7 @@ export function formatElement(e: PageElement): string {
 /** Scan the page's frames and build the element list, its text rendering and the flags. */
 export async function scanPage(
   page: Page,
-  opts: { guard: UrlGuard; blocked: string[]; viewport: { width: number; height: number }; maxElements: number },
+  opts: { guard: UrlGuard; blocked: string[]; viewport: { width: number; height: number }; maxElements: number; secrets?: string[] },
 ): Promise<ScanOutcome> {
   const flags = new Set<string>();
   const plans = await planFrames(page, opts.guard, opts.blocked, opts.viewport, flags);
@@ -245,6 +248,8 @@ export async function scanPage(
     return element;
   });
   for (const plan of plans) void plan.element?.dispose().catch(() => undefined);
+  const secrets = opts.secrets ?? [];
+  const revealed = concealElements(elements, secrets);
   if (elements.some((e) => e.sensitive === 'payment')) flags.add('payment-form');
   const visibleLines = elements.filter((e) => e.inViewport).map(formatElement);
   const belowLines = elements.filter((e) => !e.inViewport).map(formatElement);
@@ -257,10 +262,11 @@ export async function scanPage(
     elementsText: textParts.join('\n'),
     omitted,
     flags: [...flags],
-    text: main?.text ?? '',
-    title: main?.title ?? '',
+    text: scrubSecrets(main?.text ?? '', secrets),
+    title: scrubSecrets(main?.title ?? '', secrets),
     scroll: main?.scroll ?? { x: 0, y: 0, pageHeight: opts.viewport.height, atBottom: true },
     frames,
     refs,
+    revealed,
   };
 }

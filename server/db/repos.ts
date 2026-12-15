@@ -18,6 +18,7 @@ import type {
   MemoryKind,
   MetricsPoint,
   MetricsSummary,
+  ModelRole,
   ProductBrief,
   ProviderId,
   Run,
@@ -30,6 +31,8 @@ import type {
   TaskStatus,
   TrackedLink,
 } from '../../shared/types';
+import { MODEL_ROLES } from '../../shared/types';
+import type { UsageRow } from '../../shared/api';
 import type { CryptoBox } from '../crypto/box';
 import { DecryptError } from '../crypto/box';
 import { createLogger } from '../util/log';
@@ -1427,6 +1430,29 @@ export function createRepos(db: Db, box: CryptoBox, opts: ReposOptions) {
       const rows = await db.query<{ total: number }>('SELECT coalesce(sum(cost_usd), 0)::float8 AS total FROM usage WHERE ts >= $1', [since]);
       return rows[0]?.total ?? 0;
     },
+    /** Calls, tokens and cost per provider, model and role since `since`, most expensive first. */
+    async breakdown(since: Date): Promise<UsageRow[]> {
+      const rows = await db.query<{
+        provider: string; model: string; role: string; calls: number;
+        input_tokens: number; cached_tokens: number; output_tokens: number; cost_usd: number;
+      }>(
+        `SELECT provider, model, role, count(*)::int AS calls,
+                coalesce(sum(input_tokens), 0)::float8 AS input_tokens, coalesce(sum(cached_tokens), 0)::float8 AS cached_tokens,
+                coalesce(sum(output_tokens), 0)::float8 AS output_tokens, coalesce(sum(cost_usd), 0)::float8 AS cost_usd
+         FROM usage WHERE ts >= $1 GROUP BY provider, model, role ORDER BY cost_usd DESC, calls DESC, provider, model, role`,
+        [since],
+      );
+      return rows.map((r) => ({
+        provider: r.provider as ProviderId,
+        model: r.model,
+        role: (MODEL_ROLES as string[]).includes(r.role) ? (r.role as ModelRole) : '',
+        calls: r.calls,
+        inputTokens: r.input_tokens,
+        cachedTokens: r.cached_tokens,
+        outputTokens: r.output_tokens,
+        costUsd: r.cost_usd,
+      }));
+    },
   };
 
   const metrics = {
@@ -1526,9 +1552,30 @@ export function createRepos(db: Db, box: CryptoBox, opts: ReposOptions) {
         cid ? [cid] : [],
       );
 
+      const currencyRows = await db.query<{ currency: string; current: boolean; n: number; total: number }>(
+        `SELECT upper(currency) AS currency, (created_at >= $3) AS current, count(*)::int AS n, coalesce(sum(amount), 0)::float8 AS total
+         FROM conversions WHERE created_at >= $1 AND created_at < $2 ${cid ? 'AND campaign_id = $4' : ''} GROUP BY 1, 2`,
+        cid ? [prevStart, end, start, cid] : [prevStart, end, start],
+      );
+      const currencies = new Map<string, { currency: string; revenue: number; conversions: number; previousRevenue: number }>();
+      for (const r of currencyRows) {
+        const row = currencies.get(r.currency) ?? { currency: r.currency, revenue: 0, conversions: 0, previousRevenue: 0 };
+        if (r.current) {
+          row.revenue += r.total;
+          row.conversions += r.n;
+        } else {
+          row.previousRevenue += r.total;
+        }
+        currencies.set(r.currency, row);
+      }
+      const revenueByCurrency = [...currencies.values()]
+        .filter((r) => r.conversions > 0 || r.previousRevenue > 0)
+        .sort((a, b) => b.revenue - a.revenue || b.conversions - a.conversions || a.currency.localeCompare(b.currency));
+
       return {
         days,
         totals,
+        revenueByCurrency,
         previous: { views: pv.n, clicks: pc.n, leads: pl.n, conversions: pconv.n, revenue: pconv.total, costUsd: pcost.total },
         series,
         byChannel: [...channels.values()].sort((a, b) => b.clicks + b.leads * 5 - (a.clicks + a.leads * 5)),

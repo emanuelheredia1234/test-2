@@ -60,6 +60,11 @@ export function createSupervisor(deps: Deps, overrides: SupervisorOverrides = {}
 }
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
+/**
+ * AgentStatus.detail is shown next to the phase's own label ("Switched off", "Starting up", "Waiting for you"...), so
+ * it says what is going on or what to do, without repeating the phase.
+ */
+const OFF_DETAIL = 'Turn the agent on to let it work.';
 
 class SupervisorCore {
   private readonly now: () => Date;
@@ -108,7 +113,7 @@ class SupervisorCore {
       }),
       this.deps.bus.subscribe((e) => this.slot.track(e.type, e.runId, e.data)),
     );
-    this.setPhase('starting', 'Starting up…', null);
+    this.setPhase('starting', 'Getting ready to work.', null);
     this.loopDone = this.main().catch((err) => log.error('the supervisor loop crashed', err));
   }
 
@@ -131,7 +136,7 @@ class SupervisorCore {
   async enable(): Promise<AgentStatus> {
     await this.deps.repos.kv.set('agent', { enabled: true });
     this.enabled = true;
-    if (this.started && !this.stopping && this.phase === 'stopped') this.setPhase('starting', 'Switched on; starting…', null);
+    if (this.started && !this.stopping && this.phase === 'stopped') this.setPhase('starting', 'Switched on. Getting ready to work.', null);
     this.wake();
     return this.status();
   }
@@ -141,7 +146,7 @@ class SupervisorCore {
     this.work?.abort('disabled');
     this.slot.abort('disabled');
     await this.deps.repos.kv.set('agent', { enabled: false });
-    if (this.started) this.setPhase('stopped', 'Switched off. Turn the agent on to let it work.', null);
+    if (this.started) this.setPhase('stopped', OFF_DETAIL, null);
     this.wake();
     return this.status();
   }
@@ -251,11 +256,11 @@ class SupervisorCore {
     const { deps } = this;
     const settings = await deps.settings.get();
     if (!this.enabled) {
-      this.setPhase('stopped', 'Switched off. Turn the agent on to let it work.', null);
+      this.setPhase('stopped', OFF_DETAIL, null);
       return this.timing.maxSleepMs;
     }
     if ((await deps.brain.providers()).length === 0) {
-      this.setPhase('no_provider', 'No AI provider key yet. Add an Anthropic, OpenAI or Google API key in Settings.', this.at(this.timing.noProviderMs));
+      this.setPhase('no_provider', 'Add an Anthropic, OpenAI or Google API key in Settings so the agent can think.', this.at(this.timing.noProviderMs));
       return this.timing.noProviderMs;
     }
     const spent = await deps.brain.spentToday();
@@ -271,7 +276,7 @@ class SupervisorCore {
     }
     const campaigns = (await deps.repos.campaigns.list()).filter((c) => c.status === 'active');
     if (campaigns.length === 0) {
-      this.setPhase('no_campaign', 'No active campaign. Create one, or activate a paused one, to give the agent something to sell.', null);
+      this.setPhase('no_campaign', 'Add a product, or switch a paused campaign back on, to give the agent something to sell.', null);
       return this.timing.maxSleepMs;
     }
 

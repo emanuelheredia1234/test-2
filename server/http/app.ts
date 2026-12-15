@@ -35,7 +35,8 @@ export function createHttpServer(deps: Deps): HttpServer {
 
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  // Replit's TLS proxy is one hop; other set-ups say how many (or which) proxies append X-Forwarded-For entries.
+  app.set('trust proxy', deps.config.trustProxy ?? 1);
   app.set('etag', 'weak');
 
   // Public, buyer-facing routes: no session, their own limits and headers (landing pages are sandboxed).

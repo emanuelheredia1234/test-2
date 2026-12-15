@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import type { PagePreview } from '../../../shared/api';
 import type { LeadStatus } from '../../../shared/types';
+import { createPreviewToken } from '../../marketing/preview';
 import { badRequest, notFound } from '../../util/errors';
 import { dayKey, truncate } from '../../util/misc';
 import type { HttpContext } from '../context';
@@ -29,6 +31,14 @@ const conversionBody = z.object({
     .regex(/^[A-Za-z]{3}$/, 'Use a 3-letter currency code such as USD')
     .optional(),
   note: z.string().max(1000).optional(),
+});
+
+const linkBody = z.object({
+  campaignId: idString,
+  // The marketing service normalises and guards the address (public http(s) or one of our own /p/ pages).
+  targetUrl: z.string().trim().min(1, 'Enter where the link should lead').max(2000),
+  label: z.string().trim().max(200).optional(),
+  channel: z.string().trim().max(60).optional(),
 });
 
 const pagePatch = z.object({
@@ -129,6 +139,14 @@ export function sellingRoutes(ctx: HttpContext): Router {
     res.json(page);
   });
 
+  router.post('/pages/:id/preview', async (req, res) => {
+    const page = await deps.repos.pages.get(idParam(req));
+    if (!page) throw notFound('Page not found');
+    const { token, expiresAt } = createPreviewToken(deps.box, page);
+    const body: PagePreview = { url: `${page.url}?preview=${token}`, expiresAt: expiresAt.toISOString() };
+    res.json(body);
+  });
+
   router.delete('/pages/:id', async (req, res) => {
     const page = await deps.repos.pages.get(idParam(req));
     if (!page) throw notFound('Page not found');
@@ -138,6 +156,17 @@ export function sellingRoutes(ctx: HttpContext): Router {
 
   router.get('/links', async (req, res) => {
     res.json(await deps.repos.links.list({ campaignId: queryString(req, 'campaignId', 64) }));
+  });
+
+  router.post('/links', async (req, res) => {
+    const body = parseBody(linkBody, req.body);
+    const link = await deps.marketing.createLink({
+      campaignId: body.campaignId,
+      targetUrl: body.targetUrl,
+      label: body.label,
+      channel: body.channel,
+    });
+    res.json(link);
   });
 
   router.delete('/links/:id', async (req, res) => {

@@ -60,6 +60,8 @@ beforeEach(() => {
   sdk.options.length = 0;
   sdk.create.mockReset();
   sdk.stream.mockReset();
+  // Requests with thinking headroom stream; by default the fake stream answers with whatever create() is set to.
+  sdk.stream.mockImplementation((params: unknown, options: unknown) => ({ finalMessage: () => sdk.create(params, options) }));
   sdk.list.mockReset();
   sdk.create.mockResolvedValue(reply([{ type: 'text', text: 'Hello', citations: null }]));
 });
@@ -139,7 +141,8 @@ describe('request shape', () => {
     const { params } = sent();
     expect(params).toMatchObject({
       model: 'claude-opus-5-5',
-      max_tokens: 4096,
+      // 4096 for the answer plus the thinking headroom of effort high.
+      max_tokens: 4096 + 40_000,
       thinking: { type: 'adaptive' },
       output_config: { effort: 'high' },
       betas: ['server-side-fallback-2026-07-01'],
@@ -226,18 +229,34 @@ describe('request shape', () => {
     expect(sdk.create).toHaveBeenCalledTimes(1);
   });
 
-  it('streams and collects the final message when maxOutputTokens exceeds 8000', async () => {
+  it('streams and collects the final message when max_tokens exceeds 8000', async () => {
     const finalMessage = vi.fn().mockResolvedValue(reply([{ type: 'text', text: 'Streamed', citations: null }]));
     sdk.stream.mockReturnValue({ finalMessage });
     const provider = createAnthropicProvider('k');
     const res = await provider.call(request({ maxOutputTokens: 16_000 }));
     expect(sdk.create).not.toHaveBeenCalled();
     expect(sdk.stream).toHaveBeenCalledTimes(1);
-    expect(sdk.stream.mock.calls[0][0]).toMatchObject({ max_tokens: 16_000, model: 'claude-opus-5-5' });
+    expect(sdk.stream.mock.calls[0][0]).toMatchObject({ max_tokens: 16_000 + 20_000, model: 'claude-opus-5-5' });
     expect(res.text).toBe('Streamed');
-    await provider.call(request({ maxOutputTokens: 8_000 }));
+    // A model without thinking gets exactly what was asked for and is not streamed at 8000.
+    await provider.call(request({ model: 'claude-haiku-4-5', maxOutputTokens: 8_000 }));
     expect(sdk.create).toHaveBeenCalledTimes(1);
     expect(sent().params.max_tokens).toBe(8_000);
+  });
+
+  it('adds thinking room on top of maxOutputTokens, since thinking counts toward max_tokens', async () => {
+    const provider = createAnthropicProvider('k');
+    // deep research query planning: 1000 answer tokens at the default effort on Opus 5.5 (thinking cannot be off).
+    await provider.call(request({ maxOutputTokens: 1_000 }));
+    expect(sent(0).params).toMatchObject({ max_tokens: 21_000, output_config: { effort: 'medium' } });
+    await provider.call(request({ model: 'claude-haiku-5-5', maxOutputTokens: 3_000, effort: 'low' }));
+    expect(sent(1).params.max_tokens).toBe(11_000);
+    // Capped at 64K, but never below what the caller asked for.
+    await provider.call(request({ maxOutputTokens: 30_000, effort: 'high' }));
+    expect(sent(2).params.max_tokens).toBe(64_000);
+    await provider.call(request({ maxOutputTokens: 100_000, effort: 'high' }));
+    expect(sent(3).params.max_tokens).toBe(100_000);
+    for (let i = 0; i < 4; i++) expect(sent(i).params.max_tokens as number).toBeGreaterThan(1_000);
   });
 
   it('passes a signal that follows the caller signal', async () => {

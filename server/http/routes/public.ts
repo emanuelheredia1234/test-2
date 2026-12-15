@@ -5,6 +5,9 @@ import { requestInfo, type HttpContext } from '../context';
 import { mapError } from '../errors';
 import { PLAIN_PAGE_CSP, plainPage } from '../html';
 import { ipLimit } from '../security';
+import { queryString } from '../validate';
+import { PREVIEW_HEADERS } from '../../marketing/pages';
+import { verifyPreviewToken } from '../../marketing/preview';
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,99}$/;
 const CODE_RE = /^[A-Za-z0-9]{3,16}$/;
@@ -63,10 +66,21 @@ function wantsJson(req: Request): boolean {
   return Boolean(req.is('application/json')) || req.accepts(['html', 'json']) === 'json';
 }
 
+/** The owner-preview token of a /p request (only checked for shape here; the marketing service verifies it). */
+function previewParam(req: Request): string | undefined {
+  const token = queryString(req, 'preview', 100);
+  return token && /^[0-9a-z]{1,10}\.[A-Za-z0-9_-]{43}$/.test(token) ? token : undefined;
+}
+
 /** /healthz, landing pages (/p), lead forms, tracked links (/r) and public assets (/f). No session needed. */
 export function publicRoutes(ctx: HttpContext): Router {
   const { deps } = ctx;
   const router = Router();
+
+  const isPreview = async (slug: string, token: string): Promise<boolean> => {
+    const page = await deps.repos.pages.getBySlug(slug);
+    return Boolean(page && verifyPreviewToken(deps.box, token, page));
+  };
 
   router.get('/healthz', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({ ok: true });
@@ -80,7 +94,8 @@ export function publicRoutes(ctx: HttpContext): Router {
 
   router.get('/p/:slug', ipLimit('page', 120), async (req, res) => {
     const slug = req.params.slug;
-    const page = SLUG_RE.test(slug) ? await deps.marketing.renderPage(slug, requestInfo(req)) : null;
+    const preview = previewParam(req);
+    const page = SLUG_RE.test(slug) ? await deps.marketing.renderPage(slug, requestInfo(req), preview ? { preview } : undefined) : null;
     if (!page) {
       htmlPage(res, 404, 'Page not found', 'This page does not exist or is no longer published.');
       return;
@@ -107,12 +122,18 @@ export function publicRoutes(ctx: HttpContext): Router {
     async (req, res) => {
       const slug = req.params.slug;
       const json = wantsJson(req);
-      const back = `/p/${encodeURIComponent(slug)}`;
+      const token = previewParam(req);
+      // A valid owner-preview token: the form is checked as usual but no lead is created (see submitLead).
+      const preview = token && SLUG_RE.test(slug) ? await isPreview(slug, token) : false;
+      const back = `/p/${encodeURIComponent(slug)}${preview ? `?preview=${encodeURIComponent(token!)}` : ''}`;
+      if (preview) res.set(PREVIEW_HEADERS);
       try {
-        const lead = SLUG_RE.test(slug) ? await deps.marketing.submitLead(slug, leadFields(req.body), requestInfo(req)) : null;
+        const lead = SLUG_RE.test(slug)
+          ? await deps.marketing.submitLead(slug, leadFields(req.body), requestInfo(req), preview ? { preview: token } : undefined)
+          : null;
         if (!lead) throw notFound('This page does not exist or is no longer published.');
-        if (json) res.set('Cache-Control', 'no-store').json({ ok: true });
-        else res.redirect(303, `${back}?thanks=1`);
+        if (json) res.set('Cache-Control', 'no-store').json(preview ? { ok: true, preview: true } : { ok: true });
+        else res.redirect(303, `${back}${preview ? '&' : '?'}thanks=1`);
       } catch (err) {
         const mapped = mapError(err);
         if (mapped.unexpected) ctx.log.error(`lead submission for /p/${slug} failed`, err);

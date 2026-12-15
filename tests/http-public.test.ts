@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Campaign } from '../shared/types';
 import { createHttpServer, type HttpServer } from '../server/http/app';
+import { MAX_PIXEL_CONVERSIONS_PER_DAY } from '../server/http/routes/tracking';
 import { badRequest } from '../server/util/errors';
 import { createTestDeps, type TestDeps } from './fakes';
 
@@ -190,6 +191,17 @@ describe('conversion webhook and pixel', () => {
     expect(pixels).toHaveLength(2);
     expect(pixels[0]!.amount).toBe(19.99);
     expect(await deps.repos.kv.get('pixel-seen')).toMatchObject({ keys: expect.any(Array) });
+  });
+
+  it('caps pixel conversions per campaign per day, whatever user agents and addresses a forger rotates', async () => {
+    const other = await deps.repos.campaigns.create({ name: 'Pixel cap', status: 'active' });
+    const hit = (i: number) =>
+      fetch(`${base}/t/c.gif?c=${other.id}&v=999999999`, { headers: { 'user-agent': `${BROWSER_UA} r${i}`, 'x-forwarded-for': `198.51.${i >> 8}.${i & 255}` } });
+    for (let i = 0; i < MAX_PIXEL_CONVERSIONS_PER_DAY + 15; i++) expect((await hit(i)).status).toBe(200);
+    const pixels = (await deps.repos.conversions.list({ campaignId: other.id })).filter((c) => c.source === 'pixel');
+    expect(pixels).toHaveLength(MAX_PIXEL_CONVERSIONS_PER_DAY);
+    const stored = await deps.repos.kv.get<{ keys: string[] }>('pixel-seen');
+    expect(stored!.keys.filter((k) => k.startsWith(`${other.id}:`))).toHaveLength(MAX_PIXEL_CONVERSIONS_PER_DAY);
   });
 });
 

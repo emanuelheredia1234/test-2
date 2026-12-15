@@ -3,6 +3,7 @@ import type { UrlGuard } from './guard';
 import { scanPage, type ScanOutcome, type SnapshotRefs } from './observe';
 import { evaluateIn, frameText } from './page-probes';
 import { captureJpeg } from './screencast';
+import { scrubSecrets } from './secrets';
 import type { BrowserSession, Tab } from './session';
 import { truncate } from '../util/misc';
 
@@ -18,6 +19,8 @@ export interface SnapshotInput {
   screenshot: boolean;
   maxElements?: number;
   notices: string[];
+  /** Vault secrets typed earlier: hidden from the snapshot. */
+  secrets?: string[];
 }
 
 /** Scan the active tab (retrying once when a navigation destroys the page context mid-scan). */
@@ -27,6 +30,7 @@ async function scanWithRetry(input: SnapshotInput): Promise<ScanOutcome> {
     blocked: input.blocked,
     viewport: input.viewport,
     maxElements: Math.max(1, Math.min(500, Math.round(input.maxElements ?? DEFAULT_MAX_ELEMENTS))),
+    secrets: input.secrets,
   };
   try {
     return await scanPage(input.tab.page, opts);
@@ -48,9 +52,14 @@ export async function buildSnapshot(input: SnapshotInput): Promise<{ snapshot: P
   const flags = new Set(scan?.flags ?? []);
   const status = tab.activity.mainStatus;
   if (url.startsWith('chrome-error://') || (status !== null && status >= 400)) flags.add('error-page');
-  const notices = [...input.notices];
+  const secrets = input.secrets ?? [];
+  const notices = input.notices.map((n) => scrubSecrets(n, secrets));
   if (status !== null && status >= 400 && !url.startsWith('chrome-error://')) notices.push(`The server answered HTTP ${status} for this page.`);
-  const title = scan?.title || tab.title || (await tab.page.title().catch(() => ''));
+  if (scan?.revealed && jpeg) {
+    notices.push('A password field on this page shows its value in clear text, so no screenshot was taken. Hide it again (its show/hide toggle) to get screenshots back.');
+  }
+  const shot = scan?.revealed ? null : jpeg;
+  const title = scrubSecrets(scan?.title || tab.title || (await tab.page.title().catch(() => '')), secrets);
   const snapshot: PageSnapshot = {
     tabId: tab.id,
     url,
@@ -64,7 +73,7 @@ export async function buildSnapshot(input: SnapshotInput): Promise<{ snapshot: P
     flags: [...flags],
     notices,
     tabs: await input.session.tabInfos(),
-    screenshot: jpeg ? { mime: 'image/jpeg', data: jpeg.toString('base64'), width: viewport.width, height: viewport.height } : null,
+    screenshot: shot ? { mime: 'image/jpeg', data: shot.toString('base64'), width: viewport.width, height: viewport.height } : null,
   };
   const refs: SnapshotRefs | null = scan
     ? { tabId: tab.id, url, scrollY: snapshot.scroll.y, frames: scan.frames, elements: scan.refs }

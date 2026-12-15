@@ -33,7 +33,8 @@ const fields = {
   status: status.optional(),
 };
 
-const createBody = z.object({ site, ...fields });
+// On create, '' and null both mean "no password" (AccountInput.password is `string | null`).
+const createBody = z.object({ site, ...fields, password: z.string().max(500).nullable().optional() });
 const patchBody = z.object({
   ...fields,
   site: site.optional(),

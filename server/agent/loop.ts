@@ -1,4 +1,4 @@
-import type { ChatMessage, EventLevel, ProviderId, Run, RunStatus, StepAction } from '../../shared/types';
+import type { ChatMessage, EventLevel, Memory, ProviderId, Run, RunStatus, StepAction } from '../../shared/types';
 import type { Deps } from '../deps';
 import type { PageSnapshot } from '../browser/types';
 import type { LlmResponse, Part, ToolSpec } from '../llm/types';
@@ -11,6 +11,7 @@ import { APPROVAL_WINDOW_STEPS } from './guard';
 import { buildSystemPrompt } from './prompts';
 import { executeCalls, MAX_CALLS_PER_STEP, type StepExecution } from './tools/execute';
 import { isApproval } from './tools/human';
+import { carriedSpendUsd } from './tools/spend';
 import { getTools } from './tools/index';
 import type { AgentTool, LoopOptions, LoopOutcome, LoopResult, RunState, ToolContext, ToolGroup } from './types';
 
@@ -41,6 +42,10 @@ const STUCK_FAIL = 6;
 /** Repeats are counted over this many recent steps. */
 const STUCK_WINDOW = 12;
 const PLAYBOOK_DIGEST_SIZE = 12;
+/** Digest slots kept for the campaign's own lessons and skills, so the seeded global playbook cannot crowd them out. */
+const PLAYBOOK_OWN_SLOTS = 6;
+/** Candidates read for the digest (campaign + global, by importance then recency). */
+const PLAYBOOK_POOL = 60;
 const MAX_OUTPUT_TOKENS = 16_000;
 
 const REFUSAL_HINT =
@@ -53,6 +58,17 @@ interface Ending {
   summary: string;
   error?: string | null;
   helpRequestId?: string;
+}
+
+/**
+ * The playbook digest: the most important memories (pool order: importance, then recency), with up to
+ * PLAYBOOK_OWN_SLOTS of them reserved for the campaign's own ones, in pool order.
+ */
+export function playbookDigest(pool: Memory[]): Memory[] {
+  const own = new Set(pool.filter((m) => m.campaignId !== null).slice(0, PLAYBOOK_OWN_SLOTS));
+  const others = pool.filter((m) => !own.has(m)).slice(0, PLAYBOOK_DIGEST_SIZE - own.size);
+  const chosen = new Set([...own, ...others]);
+  return pool.filter((m) => chosen.has(m));
 }
 
 /**
@@ -145,10 +161,11 @@ class AgentRun {
   /** System prompt (once per run, reused verbatim every step) and approvals carried over from earlier attempts. */
   private async prepare(): Promise<void> {
     const { repos, settings, config } = this.deps;
-    const [current, playbook] = await Promise.all([
+    const [current, pool] = await Promise.all([
       settings.get(),
-      repos.memories.list({ campaignId: this.opts.campaign.id, kinds: ['playbook', 'lesson', 'skill'], status: 'active', limit: PLAYBOOK_DIGEST_SIZE }),
+      repos.memories.list({ campaignId: this.opts.campaign.id, kinds: ['playbook', 'lesson', 'skill'], status: 'active', limit: PLAYBOOK_POOL }),
     ]);
+    const playbook = playbookDigest(pool);
     this.system = buildSystemPrompt({ appName: config.appName, campaign: this.opts.campaign, settings: current, kind: this.opts.kind, toolGroups: this.groups, playbook });
 
     const task = this.opts.task;
@@ -157,10 +174,16 @@ class AgentRun {
     const answered = (await repos.help.list({ status: 'resolved', campaignId: this.opts.campaign.id, limit: 200 })).filter(
       (h) => h.taskId === task.id && Date.parse(h.resolvedAt ?? h.createdAt) >= weekAgo && isApproval(h.response),
     );
+    // Purchase buttons unlock again only for a spend approved for this task (request_spend), up to its amount; an
+    // answered ask_owner kind "payment" (the owner entering a card) approves no spending by itself.
+    const carried = await carriedSpendUsd(this.deps, task.id, answered, weekAgo);
+    if (carried !== null) {
+      this.state.flags.spendApproved = true;
+      this.state.flags.spendApprovedUsd = carried;
+    }
     const approvals = answered.filter((h) => h.kind === 'approval' || h.kind === 'payment');
     if (approvals.length === 0) return;
     this.state.flags.approvedAtStep = 0;
-    if (approvals.some((h) => h.kind === 'payment')) this.state.flags.spendApproved = true;
     this.attention.push(
       `The owner already approved for this task (valid for the first ${APPROVAL_WINDOW_STEPS} steps): ${approvals
         .slice(0, 3)

@@ -20,11 +20,14 @@
  *  App state / settings / providers
  *   GET    /api/state                          → AppState
  *   GET    /api/settings                       → AppSettings
- *   PATCH  /api/settings          Partial<AppSettings> (deep-merged) → AppSettings
+ *   PATCH  /api/settings          SettingsPatch (deep-merged) → AppSettings
+ *   POST   /api/settings/notify-test           → NotifyTestResult   (sends a labelled test message to the saved notification webhook;
+ *                                                 400 when none is saved; delivery problems answer 200 with ok: false)
  *   GET    /api/providers                      → ProviderStatus[]
  *   PUT    /api/providers/:id/key SetKeyBody   → ProviderStatus     (validates the key by listing models)
  *   DELETE /api/providers/:id/key              → ProviderStatus
  *   GET    /api/providers/:id/models           → ModelInfo[]
+ *   GET    /api/usage?days=                    → UsageSummary       (AI calls, tokens and cost per provider, model and role; days 1-365, default 30)
  *
  *  Agent control
  *   POST   /api/agent/enable                   → AgentStatus        (owner switch on; starts working)
@@ -82,8 +85,10 @@
  *   GET    /api/pages?campaignId=              → LandingPage[]
  *   GET    /api/pages/:id                      → LandingPageDetail
  *   PATCH  /api/pages/:id         { title?, html?, status? } → LandingPageDetail
+ *   POST   /api/pages/:id/preview              → PagePreview        (a signed address that shows the page, drafts too, for ~10 minutes)
  *   DELETE /api/pages/:id                      → { ok: true }
  *   GET    /api/links?campaignId=              → TrackedLink[]
+ *   POST   /api/links             LinkInput    → TrackedLink        (same rules as the agent's create_tracked_link)
  *   DELETE /api/links/:id                      → { ok: true }
  *
  *  Accounts vault
@@ -103,6 +108,9 @@
  *  Public (no auth)
  *   GET    /healthz                            → { ok: true }
  *   GET    /p/:slug                            → the published landing page (sandboxed by CSP)
+ *   GET    /p/:slug?preview=<token>            → with a valid token from POST /api/pages/:id/preview: the page even when it is a draft,
+ *                                                 no visit counted, X-Robots-Tag: noindex, Cache-Control: no-store; its lead form
+ *                                                 shows the thank-you view without creating a lead. Invalid tokens are ignored.
  *   POST   /p/:slug/lead                       form-urlencoded or JSON lead form → 303 back to /p/:slug?thanks=1 (or JSON)
  *   GET    /r/:code                            → 302 to the target with UTM parameters; counts a click
  *   GET    /f/:id/:name                        → a public asset
@@ -120,9 +128,14 @@
 import type {
   AccountEntry,
   AgentEvent,
+  AppSettings,
   BrowserStatus,
+  BusinessIdentity,
   LeadStatus,
   MemoryKind,
+  ModelChoice,
+  ModelRole,
+  ProviderId,
   Run,
   RunStep,
   Task,
@@ -152,9 +165,52 @@ export interface ChangePasswordBody {
   newPassword: string;
 }
 
-// ── providers
+// ── settings / providers
+/**
+ * PATCH /api/settings body: any subset of AppSettings, merged into the stored settings (nested objects too).
+ * `models.<role>: null` removes the pin for that role, so the job goes back to the automatic choice.
+ * `notifyWebhookUrl` and `browser.cdpUrl` accept '' or null to clear them.
+ */
+export type SettingsPatch = Partial<Omit<AppSettings, 'models' | 'business' | 'learning' | 'review' | 'browser'>> & {
+  models?: Partial<Record<ModelRole, ModelChoice | null>>;
+  business?: Partial<BusinessIdentity>;
+  learning?: Partial<AppSettings['learning']>;
+  review?: Partial<AppSettings['review']>;
+  browser?: Partial<AppSettings['browser']>;
+};
+
 export interface SetKeyBody {
   apiKey: string;
+}
+
+/** Outcome of POST /api/settings/notify-test. `message` is a plain sentence for the owner. */
+export interface NotifyTestResult {
+  ok: boolean;
+  message: string;
+  /** HTTP status the webhook answered, when it answered at all. */
+  status: number | null;
+}
+
+/** One provider/model/role line of GET /api/usage. */
+export interface UsageRow {
+  provider: ProviderId;
+  model: string;
+  /** The job the calls were made for; '' for calls recorded without a role. */
+  role: ModelRole | '';
+  calls: number;
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+export interface UsageSummary {
+  days: number;
+  /** Start of the period (UTC midnight, ISO); the period ends now. */
+  since: string;
+  /** Most expensive first. */
+  rows: UsageRow[];
+  totals: { calls: number; inputTokens: number; cachedTokens: number; outputTokens: number; costUsd: number };
 }
 
 // ── campaigns
@@ -211,6 +267,21 @@ export interface LeadPatch {
   phone?: string;
 }
 
+/** A short preview address for the owner: /p/<slug>?preview=<token>, valid until `expiresAt`, for this page only. */
+export interface PagePreview {
+  url: string;
+  expiresAt: string;
+}
+
+/** POST /api/links. `targetUrl` is any public http(s) address or one of the app's own /p/<slug> pages. */
+export interface LinkInput {
+  campaignId: string;
+  targetUrl: string;
+  label?: string;
+  /** "facebook", "newsletter"...; normalised to lower case, "other" when empty. */
+  channel?: string;
+}
+
 export interface ConversionInput {
   campaignId: string;
   leadId?: string | null;
@@ -224,8 +295,8 @@ export interface AccountInput {
   site: string;
   label?: string;
   username: string;
-  /** Omit to keep the stored password unchanged. */
-  password?: string;
+  /** Omit or send '' to keep the stored password unchanged (no password on create); null clears the stored one. */
+  password?: string | null;
   loginUrl?: string | null;
   notes?: string;
   status?: AccountEntry['status'];

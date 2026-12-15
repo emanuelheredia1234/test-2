@@ -32,8 +32,11 @@
  *   print them). `h.setupCode()` reads the first-run code from them, as an operator reads the server log.
  * - `h.restart({ wipeDataDir: true })` stops the runtime and boots a new one on the same database and port (a redeploy
  *   on a fresh disk). SSE/WS clients must be reopened afterwards.
+ * - `h.crashRestart()` is a kill -9 of the server and a reboot on the same database and disk (no clean shutdown, the
+ *   agent's Chromium killed); `h.browserPid()` finds the agent's Chromium process. `browserControl` shortens the
+ *   automatic hand-back of a human hold on the browser.
  */
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
@@ -63,6 +66,14 @@ export interface E2EOptions {
   supervisor?: RuntimeTestHooks['supervisor'];
   /** Extra config overrides (e.g. adminPassword). */
   config?: Partial<Config>;
+  /**
+   * More scripted vendors next to `llm` (each must use a different `provider` id), e.g. an OpenAI stand-in to test
+   * the router's fallback, or a Google one with video/deep-research capabilities. Their keys still have to be saved
+   * (PUT /api/providers/:id/key) before the brain uses them.
+   */
+  extraProviders?: ScriptedProvider[];
+  /** Shorter automatic hand-back of the browser when the owner leaves it idle (default: 10 minutes, checked every 30 s). */
+  browserControl?: RuntimeTestHooks['browserControl'];
 }
 
 export interface ApiResponse<T = unknown> {
@@ -322,7 +333,30 @@ export interface E2E {
   /** Every row of every table, as text. */
   dbText(): Promise<string>;
   restart(opts?: { wipeDataDir?: boolean }): Promise<void>;
+  /**
+   * A crash (kill -9 of the server) and a reboot on the same database and disk: the agent's Chromium is killed, the
+   * listening socket and (PostgreSQL) the database pool go away, and nothing is shut down cleanly — no run is
+   * finished, no login state saved. Make the model call the crashed run is in never answer, so it stays frozen.
+   */
+  crashRestart(): Promise<void>;
+  /** Process id of the agent's Chromium (the browser process of its profile), or null when none is running. */
+  browserPid(): number | null;
   stop(): Promise<void>;
+}
+
+/** The main Chromium process started with `--user-data-dir=<profileDir>` (helpers and renderers carry `--type=`). */
+function findBrowserPid(profileDir: string): number | null {
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    let args: string[];
+    try {
+      args = readFileSync(`/proc/${entry}/cmdline`, 'utf8').split('\0');
+    } catch {
+      continue;
+    }
+    if (args.includes(`--user-data-dir=${profileDir}`) && !args.some((a) => a.startsWith('--type='))) return Number(entry);
+  }
+  return null;
 }
 
 type ConsoleMethod = 'log' | 'info' | 'warn' | 'error' | 'debug';
@@ -397,10 +431,11 @@ export async function startE2E(opts: E2EOptions = {}): Promise<E2E> {
     }
 
     const testing: RuntimeTestHooks = {
-      llmFactories: llm.factories,
+      llmFactories: Object.assign({}, ...(opts.extraProviders ?? []).map((p) => p.factories), llm.factories),
       allowPrivateHosts: ['127.0.0.1'],
       supervisor: opts.supervisor ?? { timing: { noProviderMs: 2_000, errorBackoffMinMs: 1_000, errorBackoffMaxMs: 10_000 } },
       ...(ownDb ? { db: ownDb } : {}),
+      ...(opts.browserControl ? { browserControl: opts.browserControl } : {}),
     };
 
     let port = 0;
@@ -500,6 +535,23 @@ export async function startE2E(opts: E2EOptions = {}): Promise<E2E> {
           for (const entry of readdirSync(dataDir)) rmSync(path.join(dataDir, entry), { recursive: true, force: true });
         }
         runtime = await boot();
+      },
+
+      async crashRestart() {
+        const crashed = runtime;
+        for (const c of clients.splice(0)) await c.close();
+        const pid = h.browserPid();
+        if (pid) process.kill(pid, 'SIGKILL');
+        // What dies with the process: its sockets and its database connections. Nothing else is run: no supervisor
+        // shutdown, no browser state backup. The crashed runtime's frozen run never touches the database again.
+        await crashed.http.close();
+        if (scratch) await crashed.deps.db.close().catch(() => undefined);
+        await waitFor(() => (pid ? findBrowserPid(path.join(dataDir, 'browser-profile')) === null : true), { message: 'the killed Chromium to exit' });
+        runtime = await boot();
+      },
+
+      browserPid() {
+        return findBrowserPid(path.join(dataDir, 'browser-profile'));
       },
 
       async stop() {

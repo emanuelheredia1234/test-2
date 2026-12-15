@@ -5,6 +5,7 @@ import { notifyOwner } from '../util/notify';
 import { nowIso, truncate } from '../util/misc';
 import { dashboardResultsUrl, type MarketingContext } from './context';
 import { HONEYPOT_FIELD } from './html';
+import { verifyPreviewToken } from './preview';
 import { SlidingWindowLimiter } from './ratelimit';
 import { addressHash, normaliseChannel, normaliseLinkCode, oneLine, stripControl, visitorHash } from './visitor';
 
@@ -109,20 +110,31 @@ export function createLeadService(ctx: MarketingContext): LeadService {
   }
 
   return {
-    async submitLead(slug, fields, info) {
+    async submitLead(slug, fields, info, opts) {
       if (typeof slug !== 'string' || !SLUG_RE.test(slug)) return null;
       const page = await repos.pages.getBySlug(slug);
-      if (!page || page.status !== 'published') return null;
+      if (!page) return null;
+      const preview = Boolean(opts?.preview) && verifyPreviewToken(box, opts?.preview, page);
+      if (!preview && page.status !== 'published') return null;
       const parsed = parseLeadFields(fields);
       const source = parsed.channel || parsed.link || page.slug;
-
-      if (parsed.honeypot) {
-        log.debug(`ignored a bot submission on /p/${page.slug} (honeypot filled)`);
+      const placeholder = (): Lead => {
         const now = nowIso();
         return {
           id: '', campaignId: page.campaignId, name: '', email: '', phone: '', message: '', source,
           status: 'new', value: null, notes: '', data: {}, createdAt: now, updatedAt: now,
-        } satisfies Lead;
+        };
+      };
+
+      if (preview) {
+        // The owner trying the form in a preview: same answers as a visitor gets, but nothing is stored or sent.
+        if (!parsed.honeypot) validateLead(parsed);
+        return placeholder();
+      }
+
+      if (parsed.honeypot) {
+        log.debug(`ignored a bot submission on /p/${page.slug} (honeypot filled)`);
+        return placeholder();
       }
 
       validateLead(parsed);

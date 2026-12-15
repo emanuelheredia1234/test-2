@@ -22,6 +22,10 @@ describe('crypto', () => {
     const other = createCryptoBox({ appSecret: 'another', databaseUrl: null, dataDir: t.config.dataDir });
     expect(() => other.decryptString(enc)).toThrow(DecryptError);
     expect(() => t.box.decryptString('garbage')).toThrow(DecryptError);
+    // A ciphertext with its tag cut to 4 bytes must not be accepted (GCM would otherwise check only those bytes).
+    const [v, iv, tag, data] = enc.split(':');
+    const short = `${v}:${iv}:${Buffer.from(tag!, 'base64url').subarray(0, 4).toString('base64url')}:${data}`;
+    expect(() => t.box.decryptString(short)).toThrow(DecryptError);
   });
   it('hashes passwords and signs sessions', async () => {
     const h = await hashPassword('correct horse');

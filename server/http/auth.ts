@@ -21,6 +21,8 @@ const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 interface AuthRecord {
   passwordHash: string | null;
   sessionGen: number;
+  /** Keyed fingerprint of the ADMIN_PASSWORD secret the sessions were issued under (null: none was set). */
+  secretFingerprint?: string | null;
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
@@ -72,7 +74,17 @@ export function createAuthService(opts: { config: Config; box: CryptoBox; repos:
     record = {
       passwordHash: typeof stored?.passwordHash === 'string' ? stored.passwordHash : null,
       sessionGen: typeof stored?.sessionGen === 'number' && Number.isFinite(stored.sessionGen) ? stored.sessionGen : 1,
+      secretFingerprint: typeof stored?.secretFingerprint === 'string' ? stored.secretFingerprint : null,
     };
+    // Changing (or removing) the ADMIN_PASSWORD secret signs out every session issued under the old one.
+    const fingerprint = config.adminPassword ? box.hmac(config.adminPassword, 'admin-password-fingerprint') : null;
+    if (fingerprint !== record.secretFingerprint) {
+      const known = stored?.secretFingerprint !== undefined;
+      const next = { ...record, secretFingerprint: fingerprint, sessionGen: known ? record.sessionGen + 1 : record.sessionGen };
+      await repos.kv.set('auth', next);
+      record = next;
+      if (known) log.info('the ADMIN_PASSWORD secret changed; all sessions were signed out');
+    }
     if (!configured()) {
       let code = '';
       for (let i = 0; i < 10; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
@@ -106,9 +118,13 @@ export function createAuthService(opts: { config: Config; box: CryptoBox; repos:
 
   const clientKey = (req: Request): string => req.ip ?? req.socket.remoteAddress ?? 'unknown';
 
+  /**
+   * Counts the attempt before the password is verified (a success clears the count again). Checking first and
+   * counting after the asynchronous hash would let a burst of parallel guesses all pass the check.
+   */
   const guardAttempts = (req: Request): string => {
     const key = clientKey(req);
-    if (failures.exhausted(key)) {
+    if (failures.exhausted(key) || !failures.hit(key)) {
       throw tooMany(`Too many failed attempts. Try again in ${Math.ceil(failures.retryAfter(key) / 60)} minutes.`);
     }
     return key;
@@ -160,10 +176,9 @@ export function createAuthService(opts: { config: Config; box: CryptoBox; repos:
         const code = (input.setupCode ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
         const expected = (setupCode ?? '').replace(/-/g, '');
         if (!expected || !sameSecret(code, expected)) {
-          failures.hit(key);
           throw unauthorized('That setup code is not right. Copy it from the server log (it is printed once at startup).');
         }
-        await save({ passwordHash: await hashPassword(input.password), sessionGen: record.sessionGen });
+        await save({ ...record, passwordHash: await hashPassword(input.password) });
         setupCode = null;
         failures.reset(key);
         log.info('admin password created');
@@ -177,7 +192,6 @@ export function createAuthService(opts: { config: Config; box: CryptoBox; repos:
       const key = guardAttempts(req);
       if (!configured()) throw conflict('No password exists yet: finish the first-run setup.');
       if (!(await checkPassword(password))) {
-        failures.hit(key);
         throw unauthorized('Wrong password');
       }
       failures.reset(key);
@@ -197,10 +211,9 @@ export function createAuthService(opts: { config: Config; box: CryptoBox; repos:
       const key = guardAttempts(req);
       await writes.run(async () => {
         if (!(await checkPassword(input.currentPassword))) {
-          failures.hit(key);
           throw unauthorized('The current password is not right');
         }
-        await save({ passwordHash: await hashPassword(input.newPassword), sessionGen: record.sessionGen + 1 });
+        await save({ ...record, passwordHash: await hashPassword(input.newPassword), sessionGen: record.sessionGen + 1 });
       });
       failures.reset(key);
       log.info('admin password changed; all other sessions were signed out');

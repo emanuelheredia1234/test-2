@@ -39,6 +39,11 @@ export interface ProviderStatus {
   lastError: string | null;
   /** Defaults the app would pick for each role with this provider. */
   defaults: Partial<Record<ModelRole, string>>;
+  /**
+   * Place of this provider in the automatic choice for each role, 0 = tried first. For a role without a pin, the job
+   * runs on the configured provider with the lowest number that has a default for it. Missing role = never automatic.
+   */
+  preference: Partial<Record<ModelRole, number>>;
 }
 
 // ───────────────────────────────────────────────────────────── settings
@@ -403,6 +408,12 @@ export interface MetricsSummary {
   byChannel: { channel: string; clicks: number; leads: number }[];
   topLinks: { code: string; label: string; channel: string; clicks: number }[];
   topPages: { slug: string; title: string; views: number; submissions: number }[];
+  /**
+   * Sales per currency (codes as recorded, upper case), largest revenue first. `totals.revenue` and the series add
+   * amounts of every currency as they are; use this to show money in the right currency. Sales without an amount
+   * count in `conversions` only.
+   */
+  revenueByCurrency: { currency: string; revenue: number; conversions: number; previousRevenue: number }[];
 }
 
 // ───────────────────────────────────────────────────────────── live state

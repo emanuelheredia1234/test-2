@@ -16,6 +16,7 @@ import type { SnapshotRefs } from './observe';
 import { historyAction, navigateAction, pressAction, scrollAction } from './page-actions';
 import { captureJpeg } from './screencast';
 import { BrowserRuntime } from './runtime';
+import { SecretList, scrubSecrets } from './secrets';
 import { buildSnapshot, readTabText, unavailableSnapshot } from './snapshot';
 import { StatusBroadcaster } from './status';
 import { closeTabAction, navMessage, newTabAction, switchTabAction, tabMessage, waitAction } from './tab-actions';
@@ -31,6 +32,8 @@ export interface BrowserControllerOptions {
   /** Hosts that may be opened even though they are private: the app's own origin, test servers. */
   allowHosts?: () => string[];
   log?: Logger;
+  /** TEST ONLY: shorter automatic hand-back of a human hold (defaults: release after 10 min idle, checked every 30 s). */
+  controlTiming?: { idleReleaseMs?: number; checkMs?: number };
 }
 
 const BACKUP_EVERY_MS = 3 * 60_000;
@@ -47,12 +50,15 @@ class CloudBrowser implements BrowserController {
   private runtime: BrowserRuntime;
   private live: LiveView;
   private broadcaster: StatusBroadcaster;
-  private gate = new ControlGate();
+  private gate: ControlGate;
   private notices = new NoticeLog();
   private refs: SnapshotRefs | null = null;
+  /** Vault secrets typed in this process (type with secret=true): kept out of snapshots and page reads. */
+  private secrets = new SecretList();
 
   constructor(private opts: BrowserControllerOptions) {
     this.log = opts.log ?? createLogger('browser');
+    this.gate = new ControlGate(opts.controlTiming?.idleReleaseMs);
     this.guard = new UrlGuard({
       allowHosts: () => opts.allowHosts?.() ?? [],
       blockedDomains: async () => (await opts.settings.get()).blockedDomains,
@@ -87,7 +93,7 @@ class CloudBrowser implements BrowserController {
         this.log.info('the owner left the browser idle; handing control back to the agent');
         this.setControl('agent');
       }
-    }, CONTROL_CHECK_MS).unref();
+    }, opts.controlTiming?.checkMs ?? CONTROL_CHECK_MS).unref();
   }
 
   // ── lifecycle
@@ -158,6 +164,7 @@ class CloudBrowser implements BrowserController {
         screenshot: opts.screenshot !== false,
         maxElements: opts.maxElements,
         notices: this.notices.drain(),
+        secrets: this.secrets.list(),
       });
       this.refs = refs;
       if (previous) for (const f of previous.frames) void f.handle.dispose().catch(() => undefined);
@@ -176,7 +183,7 @@ class CloudBrowser implements BrowserController {
       const tab = await session.usableTab();
       await tab.verified;
       const blocked = (await this.opts.settings.get()).blockedDomains;
-      const full = await readTabText(tab, this.guard, blocked);
+      const full = scrubSecrets(await readTabText(tab, this.guard, blocked), this.secrets.list());
       const offset = clamp(Math.round(opts.offset ?? 0), 0, full.length);
       const max = clamp(Math.round(opts.maxChars ?? 12_000), 200, 50_000);
       return { url: tab.page.url(), title: await tab.page.title().catch(() => tab.title), text: full.slice(offset, offset + max), totalChars: full.length };
@@ -226,6 +233,7 @@ class CloudBrowser implements BrowserController {
     return this.act('click', (env) => perform(env, () => clickAction(env, target), { detectNoChange: true }));
   }
   type(opts: TypeOptions): Promise<ActionResult> {
+    if (opts.secret) this.secrets.add(String(opts.text ?? ''));
     return this.act('type', (env) => perform(env, () => typeAction(env, opts)));
   }
   press(keys: string): Promise<ActionResult> {

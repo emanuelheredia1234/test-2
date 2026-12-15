@@ -75,7 +75,16 @@ export function focusInfo(): { editable: boolean; payment: boolean; password: bo
   const type = tag === 'input' ? (el as HTMLInputElement).type.toLowerCase() : '';
   const editable = tag === 'textarea' || (el as HTMLElement).isContentEditable || (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color'].includes(type));
   const autocomplete = (el.getAttribute('autocomplete') ?? '').toLowerCase();
-  const hint = [el.getAttribute('name'), el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label')].join(' ');
-  const payment = /(^|\s)cc-/.test(autocomplete) || /card.?num|cardnumber|cc.?num|credit.?card|\bcvc\b|\bcvv2?\b|\bcsc\b|security.?code|expir|exp.?date/i.test(hint);
+  // The visible label counts too: a field may be identified only by <label for=…>Card number</label>.
+  const labels = Array.from((el as HTMLInputElement).labels ?? []).map((l) => l.innerText);
+  const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((id) => (document.getElementById(id) as HTMLElement | null)?.innerText ?? '');
+  const hint = [el.getAttribute('name'), el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'), ...labels, ...labelledBy].join(' ');
+  // Keep in step with PAY_RE in page-scripts.ts.
+  const PAY_HINT =
+    /card.?num|cardnumber|cc.?num|credit.?card|\bcvc\b|\bcvv2?\b|\bcsc\b|security.?code|card.?code|card.?verification|expir|exp.?date|exp.?month|exp.?year|\bmm\s*\/\s*yy|\bmm\s*\/\s*jj|karten.?nummer|kreditkarte|pr(ü|ue)fnummer|pr(ü|ue)fziffer|sicherheitscode|ablaufdatum|g(ü|ue)ltig bis|num(é|e)ro de (la )?carte|cryptogramme|date d.expiration|n(ú|u)mero de (la )?tarjeta|fecha de (vencimiento|caducidad)|n(ú|u)mero do cart(ã|a)o|validade do cart|numero (della )?carta|scadenza (della )?carta|kaart.?nummer|vervaldatum|kort.?nummer/i;
+  const payment = /(^|\s)cc-/.test(autocomplete) || PAY_HINT.test(hint);
   return { editable, payment, password: type === 'password', frameSrc: null };
 }

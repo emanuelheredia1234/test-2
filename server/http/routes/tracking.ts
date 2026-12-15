@@ -12,8 +12,12 @@ import { parseBody, queryString } from '../validate';
 const GIF = Buffer.from('R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', 'base64');
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const BOT_RE = /bot|crawl|spider|slurp|preview|facebookexternalhit|monitor|headless|curl|wget|python-requests|httpclient/i;
-/** Visitors remembered per day for pixel de-duplication; beyond this only the in-memory set de-duplicates. */
-const MAX_PIXEL_KEYS = 20_000;
+/**
+ * Pixel conversions counted per campaign per UTC day. The pixel is unauthenticated (anyone who knows the campaign id
+ * can load it), so this caps how many forged sales, events and owner notifications a stranger can cause, and it
+ * bounds the de-duplication record kept in memory and in kv. Owners with more sales use the signed webhook.
+ */
+export const MAX_PIXEL_CONVERSIONS_PER_DAY = 200;
 
 /** Form posts send strings; '' means "not given". */
 const blankToUndefined = (v: unknown) => (v === '' ? undefined : v);
@@ -27,25 +31,43 @@ const hookBody = z.object({
 
 /**
  * "At most one pixel conversion per visitor per campaign per day", kept in kv `pixel-seen` so a restart does
- * not double-count. The record holds only today's keys and resets when the UTC day changes.
+ * not double-count. The record holds only today's keys and resets when the UTC day changes. A campaign that
+ * reached MAX_PIXEL_CONVERSIONS_PER_DAY claims nothing more that day, so the record stays small.
  */
-function createPixelDedupe(repos: Repos): { claim(campaignId: string, visitor: string): Promise<boolean> } {
+function createPixelDedupe(repos: Repos, onCapped: (campaignId: string) => void): { claim(campaignId: string, visitor: string): Promise<boolean> } {
   const mutex = new Mutex();
-  let seen: { day: string; keys: Set<string> } | null = null;
+  let seen: { day: string; keys: Set<string>; perCampaign: Map<string, number> } | null = null;
+  const fresh = (day: string, keys: string[]) => {
+    const perCampaign = new Map<string, number>();
+    for (const k of keys) {
+      const c = k.slice(0, k.indexOf(':'));
+      perCampaign.set(c, (perCampaign.get(c) ?? 0) + 1);
+    }
+    return { day, keys: new Set(keys), perCampaign };
+  };
   return {
     claim(campaignId, visitor) {
       return mutex.run(async () => {
         const today = dayKey();
         if (!seen) {
           const stored = await repos.kv.get<{ day?: unknown; keys?: unknown }>('pixel-seen');
-          const keys = stored?.day === today && Array.isArray(stored.keys) ? stored.keys.filter((k): k is string => typeof k === 'string') : [];
-          seen = { day: today, keys: new Set(keys) };
+          const keys = stored?.day === today && Array.isArray(stored.keys) ? stored.keys.filter((k): k is string => typeof k === 'string' && k.includes(':')) : [];
+          seen = fresh(today, keys);
         }
-        if (seen.day !== today) seen = { day: today, keys: new Set() };
+        if (seen.day !== today) seen = fresh(today, []);
         const key = `${campaignId}:${visitor}`;
         if (seen.keys.has(key)) return false;
+        const count = seen.perCampaign.get(campaignId) ?? 0;
+        if (count >= MAX_PIXEL_CONVERSIONS_PER_DAY) {
+          if (count === MAX_PIXEL_CONVERSIONS_PER_DAY) {
+            seen.perCampaign.set(campaignId, count + 1); // report the cap once per campaign and day
+            onCapped(campaignId);
+          }
+          return false;
+        }
         seen.keys.add(key);
-        if (seen.keys.size <= MAX_PIXEL_KEYS) await repos.kv.set('pixel-seen', { day: today, keys: [...seen.keys] });
+        seen.perCampaign.set(campaignId, count + 1);
+        await repos.kv.set('pixel-seen', { day: today, keys: [...seen.keys] });
         return true;
       });
     },
@@ -57,7 +79,9 @@ export function trackingRoutes(ctx: HttpContext): Router {
   const { deps } = ctx;
   const router = Router();
   const pixelLimit = new RateLimiter(60_000, 120);
-  const dedupe = createPixelDedupe(deps.repos);
+  const dedupe = createPixelDedupe(deps.repos, (campaignId) =>
+    ctx.log.warn(`conversion pixel: campaign ${campaignId} reached ${MAX_PIXEL_CONVERSIONS_PER_DAY} pixel conversions today; further hits are ignored until tomorrow`),
+  );
 
   router.post(
     '/hook/conversion/:campaignId',

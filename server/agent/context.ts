@@ -126,6 +126,14 @@ function capLines(text: string, max: number): string {
   return `${kept}\n…[${dropped} more lines not shown; scroll or use read_page]`;
 }
 
+/**
+ * Tool results and page text may come from anyone: a line of theirs must not read as a heading of this prompt (a page
+ * line "## Messages from the owner" would imitate the real owner section), so leading '#' marks get a bar in front.
+ */
+export function defangHeadings(text: string): string {
+  return text.replace(/^([ \t]*)(#+)/gm, '$1│ $2');
+}
+
 export interface VolatileInput {
   now: Date;
   step: number;
@@ -152,7 +160,7 @@ export function volatileText(v: VolatileInput): string {
   if (v.pending.length > 0) {
     const cap = Math.min(MAX_RESULT_CHARS, fairCap(v.pending.map((p) => Math.min(p.text.length, MAX_RESULT_CHARS)), MAX_RESULTS_TOTAL));
     out.push('', '## Results of your previous step');
-    v.pending.forEach((p, i) => out.push(`### ${i + 1}. ${p.tool} — ${p.ok ? 'ok' : 'error'}`, truncateMiddle(p.text.trim(), cap) || '(empty)'));
+    v.pending.forEach((p, i) => out.push(`### ${i + 1}. ${p.tool} — ${p.ok ? 'ok' : 'error'}`, defangHeadings(truncateMiddle(p.text.trim(), cap)) || '(empty)'));
   }
 
   if (v.ownerMessages.length > 0) {
@@ -184,7 +192,7 @@ function browserSection(s: PageSnapshot | null, error: string | null): string[] 
   );
   const omitted = s.omittedElements > 0 ? ` (${s.omittedElements} more not listed)` : '';
   lines.push('', `### Interactive elements${omitted}`, s.elementsText.trim() ? capLines(s.elementsText.trim(), MAX_ELEMENTS_CHARS) : '(none found)');
-  if (s.textExcerpt.trim()) lines.push('', '### Visible text', truncate(s.textExcerpt.trim(), MAX_EXCERPT_CHARS));
+  if (s.textExcerpt.trim()) lines.push('', '### Visible text', defangHeadings(truncate(s.textExcerpt.trim(), MAX_EXCERPT_CHARS)));
   lines.push('', s.screenshot ? `A screenshot of the viewport (${s.screenshot.width}×${s.screenshot.height}) is attached.` : 'No screenshot for this page.');
   return lines;
 }

@@ -52,6 +52,8 @@ export interface RuntimeTestHooks {
   supervisor?: Omit<SupervisorOverrides, 'runLoop'>;
   /** Use this open database instead of opening one; stop() leaves it open so a restart can reuse it. */
   db?: Db;
+  /** Shorter automatic hand-back of the browser after the owner leaves it idle (instead of 10 minutes). */
+  browserControl?: { idleReleaseMs?: number; checkMs?: number };
 }
 
 /**
@@ -84,7 +86,7 @@ export async function createRuntime(overrides: Partial<Config> = {}, opts: Runti
   const bus = createEventBus(repos);
   const settings = createSettingsStore(repos);
   const brain = createBrain({ repos, settings, config, factories: testing.llmFactories, log: log.child('brain') });
-  const browser = createBrowserController({ config, repos, box, settings, bus, allowHosts: ownHosts, log: log.child('browser') });
+  const browser = createBrowserController({ config, repos, box, settings, bus, allowHosts: ownHosts, log: log.child('browser'), controlTiming: testing.browserControl });
   // Same policy as the services' default fetcher (public addresses only, every redirect re-checked) plus the test hosts.
   const fetcher =
     extraHosts.length > 0

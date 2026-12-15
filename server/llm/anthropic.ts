@@ -19,6 +19,7 @@ import type { ModelInfo, ModelRole } from '../../shared/types';
 import { createLogger } from '../util/log';
 import { errorMessage, isPlainObject, truncate } from '../util/misc';
 import type { ProviderPricing } from './pricing';
+import { retryAfterFromHeaders } from './retry-after';
 import {
   LlmError,
   type Citation,
@@ -33,12 +34,23 @@ import {
 
 const PROVIDER = 'anthropic';
 const REQUEST_TIMEOUT_MS = 5 * 60_000;
+/** A long reply needs time: the whole-request deadline grows by this per max_tokens token (~65 tokens/s)... */
+const DEADLINE_MS_PER_TOKEN = 15;
+/** ...up to this. */
+const MAX_REQUEST_DEADLINE_MS = 20 * 60_000;
 const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
 /** Larger outputs stream and collect with finalMessage(), as the SDK reference recommends against HTTP timeouts. */
 const STREAM_ABOVE_TOKENS = 8_000;
 /** Server-tool turns (web search with dynamic filtering) may pause; each resume is one more request. */
 const MAX_PAUSE_RESUMES = 5;
 const WEB_SEARCH_MAX_USES = 5;
+/**
+ * Thinking counts toward max_tokens, and modern models always think (Opus 5.5 cannot turn it off), so the
+ * caller's maxOutputTokens (sized for the visible answer) gets this much room on top, by effort.
+ */
+const THINKING_HEADROOM = { low: 8_000, medium: 20_000, high: 40_000 } as const;
+/** Upper bound for max_tokens with thinking headroom: every model with adaptive thinking streams at least 64K. */
+const MAX_TOKENS_WITH_THINKING = 64_000;
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 const EPHEMERAL = { type: 'ephemeral' } as const;
 const REQUIRE_TOOL_NUDGE = 'Respond by calling at least one of the available tools.';
@@ -139,7 +151,11 @@ function buildParams(req: LlmRequest): MessageCreateParamsNonStreaming {
   const family = familyOf(req.model);
   const modern = isModern(family);
   const requested = req.maxOutputTokens;
-  const maxTokens = requested && Number.isFinite(requested) && requested >= 1 ? Math.floor(requested) : DEFAULT_MAX_OUTPUT_TOKENS;
+  const answerTokens = requested && Number.isFinite(requested) && requested >= 1 ? Math.floor(requested) : DEFAULT_MAX_OUTPUT_TOKENS;
+  const effort = req.effort ?? 'medium';
+  const maxTokens = modern
+    ? Math.max(answerTokens, Math.min(MAX_TOKENS_WITH_THINKING, answerTokens + THINKING_HEADROOM[effort]))
+    : answerTokens;
   const params: MessageCreateParamsNonStreaming = {
     model: req.model,
     max_tokens: maxTokens,
@@ -159,7 +175,7 @@ function buildParams(req: LlmRequest): MessageCreateParamsNonStreaming {
   if (req.tools?.length) params.tool_choice = { type: 'auto' };
   if (modern) {
     params.thinking = { type: 'adaptive' };
-    params.output_config = { effort: req.effort ?? 'medium' };
+    params.output_config = { effort };
   }
   if (supportsFallbacks(family)) {
     params.betas = [FALLBACK_BETA];
@@ -171,13 +187,14 @@ function buildParams(req: LlmRequest): MessageCreateParamsNonStreaming {
 async function send(client: Anthropic, params: MessageCreateParamsNonStreaming, signal: AbortSignal | undefined): Promise<BetaMessage> {
   // The SDK timeout bounds a stream only until its headers arrive; this deadline covers the whole request.
   const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(), REQUEST_TIMEOUT_MS);
+  const deadlineMs = Math.min(MAX_REQUEST_DEADLINE_MS, Math.max(REQUEST_TIMEOUT_MS, params.max_tokens * DEADLINE_MS_PER_TOKEN));
+  const timer = setTimeout(() => deadline.abort(), deadlineMs);
   const options = { signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal };
   try {
     if (params.max_tokens > STREAM_ABOVE_TOKENS) return await client.beta.messages.stream(params, options).finalMessage();
     return await client.beta.messages.create(params, options);
   } catch (err) {
-    throw toLlmError(err, signal, deadline.signal.aborted);
+    throw toLlmError(err, signal, deadline.signal.aborted ? deadlineMs : undefined);
   } finally {
     clearTimeout(timer);
   }
@@ -299,6 +316,9 @@ const STATUS_BY_TYPE: Record<string, number> = {
   overloaded_error: 529,
 };
 
+/** `error.details.error_code` of the 429 sent once the usage tier's monthly spend cap is reached. */
+const SPEND_LIMIT_CODE = 'enforced_spend_limit_reached';
+
 // The API has no error code for an over-long prompt, so the 400 message is the only signal.
 const CONTEXT_LENGTH = /prompt is too long|context (window|length)|too many (input )?tokens|exceeds? the (model's )?maximum/i;
 
@@ -313,13 +333,15 @@ function kindFor(status: number | undefined, detail: string): LlmErrorKind {
   return 'invalid_request';
 }
 
-function toLlmError(err: unknown, signal?: AbortSignal, timedOut = false): LlmError {
+function toLlmError(err: unknown, signal?: AbortSignal, timedOutAfterMs?: number): LlmError {
+  const timedOut = timedOutAfterMs !== undefined;
   if (err instanceof LlmError) return err;
   if (signal?.aborted || (err instanceof APIUserAbortError && !timedOut)) {
     return new LlmError(PROVIDER, 'aborted', 'The Anthropic request was cancelled');
   }
   if (timedOut || err instanceof APIConnectionTimeoutError) {
-    return new LlmError(PROVIDER, 'network', `The Anthropic API did not answer within ${REQUEST_TIMEOUT_MS / 60_000} minutes`);
+    const minutes = Math.round((timedOutAfterMs ?? REQUEST_TIMEOUT_MS) / 60_000);
+    return new LlmError(PROVIDER, 'network', `The Anthropic API did not answer within ${minutes} minutes`);
   }
   if (err instanceof APIConnectionError) {
     return new LlmError(PROVIDER, 'network', `Could not reach the Anthropic API: ${truncate(errorMessage(err.cause ?? err), 300)}`);
@@ -327,8 +349,15 @@ function toLlmError(err: unknown, signal?: AbortSignal, timedOut = false): LlmEr
   if (err instanceof APIError) {
     const status = err.status ?? (err.type ? STATUS_BY_TYPE[err.type] : undefined);
     const detail = truncate(err.apiMessage ?? err.message, 500);
+    // A 429 with this code is the usage tier's monthly spend cap, not a rate limit: requests keep failing until
+    // access resumes, so retrying (and hammering the API) is pointless. Treat it like a billing failure.
+    if (err.errorCode === SPEND_LIMIT_CODE) {
+      return new LlmError(PROVIDER, 'auth', `Anthropic API ${status ?? 429} (monthly spend limit reached: raise the limit or wait for it to reset): ${detail}`, status);
+    }
     const label = status === 402 ? ' (billing: check the account credit)' : '';
-    return new LlmError(PROVIDER, kindFor(status, detail), `Anthropic API ${status ?? 'error'}${label}: ${detail}`, status);
+    const kind = kindFor(status, detail);
+    const retryAfterMs = kind === 'rate_limit' || kind === 'overloaded' ? retryAfterFromHeaders(err.headers) : undefined;
+    return new LlmError(PROVIDER, kind, `Anthropic API ${status ?? 'error'}${label}: ${detail}`, status, { retryAfterMs });
   }
   if (err instanceof CredentialsError) return new LlmError(PROVIDER, 'auth', `Anthropic credentials: ${truncate(err.message, 300)}`);
   if (err instanceof TypeError) return new LlmError(PROVIDER, 'network', `Could not reach the Anthropic API: ${truncate(err.message, 300)}`);
@@ -359,7 +388,12 @@ export const createAnthropicProvider: ProviderFactory = (apiKey) => {
       if (message.container?.id) container = message.container.id;
       const resume: MessageCreateParamsNonStreaming = { ...params, messages: [...history] };
       if (container) resume.container = container;
-      message = await send(client, resume, req.signal);
+      try {
+        message = await send(client, resume, req.signal);
+      } catch (err) {
+        // The earlier requests of this call were billed: hand their usage to the brain with the error.
+        throw toLlmError(err, req.signal).withDetails({ billedUsage: usage, billedModel: message.model });
+      }
       blocks.push(...message.content);
       usage = addUsage(usage, usageOf(message.usage));
     }

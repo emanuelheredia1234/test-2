@@ -155,6 +155,12 @@ export async function executeCalls(o: ExecuteOptions): Promise<StepExecution> {
 
   for (const call of o.calls.slice(0, MAX_CALLS_PER_STEP)) {
     const raw = isRecord(call.args) ? call.args : {};
+    // Switched off or stopped while the model was answering: nothing it decided may still happen.
+    if (ctx.signal.aborted) {
+      out.fatal ??= ctx.signal.reason ?? new Error('aborted');
+      refuse(call.name, raw, 'skipped: the run was stopped before this action ran.');
+      continue;
+    }
     if (out.finish) {
       refuse(call.name, raw, 'skipped: the run already finished with an earlier call in this step.');
       continue;
@@ -191,7 +197,16 @@ export async function executeCalls(o: ExecuteOptions): Promise<StepExecution> {
     try {
       let before = '';
       if (tool.usesBrowser) {
+        const ownerHeld = ctx.deps.browser.control() === 'human';
         await ctx.deps.browser.waitForAgentTurn(ctx.signal);
+        if (ownerHeld) {
+          // The owner may have changed the page while this step waited: its snapshot (and element numbers) are stale.
+          pageChanged = true;
+          if (SNAPSHOT_BOUND_TOOLS.has(tool.name)) {
+            refuse(tool.name, args, 'skipped: the owner used the browser while this step waited — look at the new snapshot.');
+            continue;
+          }
+        }
         out.usedBrowser = true;
         before = pageKey(ctx.deps.browser.status());
         const note = typeof args.note === 'string' && args.note.trim() ? args.note.trim() : describeAction(tool.name, args, target);

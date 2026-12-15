@@ -147,6 +147,54 @@ describe('sessions', () => {
     expect(limited.headers.get('retry-after')).toBeTruthy();
   });
 
+  it('ignores X-Forwarded-For when TRUST_PROXY says clients connect directly', async () => {
+    const h = await start((d) => {
+      d.config.adminPassword = 'admin-password-123';
+      d.config.trustProxy = 0;
+    });
+    for (let i = 0; i < 10; i++) {
+      expect((await post(h, '/api/auth/login', { password: `wrong-${i}` }, { 'x-forwarded-for': `203.0.113.${i}` })).status).toBe(401);
+    }
+    expect((await post(h, '/api/auth/login', { password: 'x' }, { 'x-forwarded-for': '198.51.100.7' })).status).toBe(429);
+  });
+
+  it('counts parallel guesses before the slow password hash finishes', async () => {
+    const h = await start();
+    expect((await post(h, '/api/auth/setup', { setupCode: setupCode(h), password: 'stored hashed password' })).status).toBe(200);
+    const burst = await Promise.all(Array.from({ length: 40 }, (_, i) => post(h, '/api/auth/login', { password: `guess-${i}` })));
+    const statuses = burst.map((r) => r.status);
+    expect(statuses.filter((s) => s === 401).length).toBeLessThanOrEqual(10);
+    expect(statuses.filter((s) => s === 429).length).toBeGreaterThanOrEqual(30);
+    expect((await post(h, '/api/auth/login', { password: 'stored hashed password' })).status).toBe(429);
+  });
+
+  it('changing the ADMIN_PASSWORD secret signs out sessions issued under the old one', async () => {
+    const h = await start((d) => {
+      d.config.adminPassword = 'old-admin-secret-1';
+    });
+    const cookie = sessionCookie(await post(h, '/api/auth/login', { password: 'old-admin-secret-1' }));
+    expect((await fetch(`${h.base}/api/settings`, { headers: { cookie } })).status).toBe(200);
+
+    // Restart with the same secret: the session survives.
+    await h.http.close();
+    const same = createHttpServer(h.deps);
+    let base = `http://127.0.0.1:${await same.listen(0, '127.0.0.1')}`;
+    expect((await fetch(`${base}/api/settings`, { headers: { cookie } })).status).toBe(200);
+    await same.close();
+
+    // Restart with a new secret, as the error message tells the owner to do: the old cookie is dead.
+    h.deps.config.adminPassword = 'new-admin-secret-2';
+    h.http = createHttpServer(h.deps);
+    base = `http://127.0.0.1:${await h.http.listen(0, '127.0.0.1')}`;
+    expect((await fetch(`${base}/api/settings`, { headers: { cookie } })).status).toBe(401);
+    const fresh = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-requested-with': 'rainmaker' },
+      body: JSON.stringify({ password: 'new-admin-secret-2' }),
+    });
+    expect((await fetch(`${base}/api/settings`, { headers: { cookie: sessionCookie(fresh) } })).status).toBe(200);
+  });
+
   it('a password change signs out every other session', async () => {
     const h = await start();
     const created = await post(h, '/api/auth/setup', { setupCode: setupCode(h), password: 'first password 1' });

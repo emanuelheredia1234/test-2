@@ -1,5 +1,6 @@
 import type { ScrollOptions } from './types';
 import { resolveElement, describeElement, shortError, type ActEnv, type Outcome } from './act';
+import { paymentFocused } from './element-actions';
 import { evaluateIn, scrollPage } from './page-probes';
 import { NAVIGATION_TIMEOUT_MS } from './settle';
 import { clamp, truncate } from '../util/misc';
@@ -79,9 +80,28 @@ export async function scrollAction(env: ActEnv, opts: ScrollOptions): Promise<Ou
   return { ok: true, did: `Scrolled ${dir}` };
 }
 
+/** Whether a key chord puts text into the focused field: a printable key (optionally with Shift) or a paste. */
+export function chordInsertsText(combo: string): boolean {
+  const parts = combo.split('+').map((p) => p.trim());
+  const key = parts.pop() ?? '';
+  const mods = new Set(parts.map((p) => p.toLowerCase()));
+  if (key === '' && combo.endsWith('+')) return true; // "Shift++" types "+"
+  const ctrl = mods.has('control') || mods.has('meta') || mods.has('controlormeta');
+  if (ctrl && /^(v|keyv)$/i.test(key)) return true;
+  if (mods.has('shift') && /^insert$/i.test(key)) return true;
+  if ([...mods].some((m) => m !== 'shift')) return false;
+  return key.length === 1 || /^(Digit\d|Numpad\d|Key[A-Z]|Numpad(Add|Subtract|Multiply|Divide|Decimal)|Space)$/i.test(key);
+}
+
 export async function pressAction(env: ActEnv, keys: string): Promise<Outcome> {
   const combo = String(keys ?? '').trim();
   if (!combo) return { ok: false, message: 'Give a key such as Enter, Escape, Tab, ArrowDown or Control+A.' };
+  if (chordInsertsText(combo) && (await paymentFocused(env))) {
+    return {
+      ok: false,
+      message: 'Refused: the focused field is a payment-card field. You never enter card details, key by key or otherwise; ask the owner with ask_owner (kind "payment") to enter them through "take control".',
+    };
+  }
   try {
     await env.tab.page.keyboard.press(combo);
   } catch (err) {

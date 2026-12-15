@@ -26,6 +26,7 @@ export interface RawElement {
   y: number;
   inViewport: boolean;
   sensitive?: 'password' | 'payment';
+  box?: { x: number; y: number; width: number; height: number };
 }
 
 export interface FrameScan {
@@ -55,7 +56,11 @@ export function scanFrame(arg: ScanArg): ScanResult {
     'frame', 'path', 'g', 'defs', 'use', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse', 'stop', 'tspan',
     'lineargradient', 'radialgradient', 'clippath', 'mask', 'symbol', 'option', 'optgroup', 'source', 'track', 'param',
   ]);
-  const PAY_RE = /card.?num|cardnumber|cc.?num|credit.?card|\bcvc\b|\bcvv2?\b|\bcsc\b|security.?code|card.?code|card.?verification|expir|exp.?date|exp.?month|exp.?year|\bmm\s*\/\s*yy/i;
+  // Keep in step with PAY_HINT in page-probes.ts (in-page functions cannot share constants).
+  const PAY_RE =
+    /card.?num|cardnumber|cc.?num|credit.?card|\bcvc\b|\bcvv2?\b|\bcsc\b|security.?code|card.?code|card.?verification|expir|exp.?date|exp.?month|exp.?year|\bmm\s*\/\s*yy|\bmm\s*\/\s*jj|karten.?nummer|kreditkarte|pr(ü|ue)fnummer|pr(ü|ue)fziffer|sicherheitscode|ablaufdatum|g(ü|ue)ltig bis|num(é|e)ro de (la )?carte|cryptogramme|date d.expiration|n(ú|u)mero de (la )?tarjeta|fecha de (vencimiento|caducidad)|n(ú|u)mero do cart(ã|a)o|validade do cart|numero (della )?carta|scadenza (della )?carta|kaart.?nummer|vervaldatum|kort.?nummer/i;
+  const PASSWORD_RE =
+    /passw(or)?d|passcode|passphrase|kennwort|mot de passe|contrase(ñ|n)a|senha|wachtwoord|l(ö|o)senord|passord|adgangskode|salasana|has(ł|l)o|\bparola\b|\bheslo\b|jelsz(ó|o)|şifre|пароль|パスワード|密码|密碼|비밀번호/i;
   const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
   const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
   const styles = new Map<Element, CSSStyleDeclaration>();
@@ -228,12 +233,14 @@ export function scanFrame(arg: ScanArg): ScanResult {
     let inViewport = false;
     let cx = rect.left + rect.width / 2;
     let cy = rect.top + rect.height / 2;
+    let box: RawElement['box'];
     if (x2 - x1 >= 1 && y2 - y1 >= 1) {
       const p = hitPoint(el, x1, y1, x2, y2);
       if (!p) continue; // covered by something else
       inViewport = true;
       cx = p.x;
       cy = p.y;
+      box = { x: Math.round(x1 + arg.offsetX), y: Math.round(y1 + arg.offsetY), width: Math.round(x2 - x1), height: Math.round(y2 - y1) };
     }
     const type = tag === 'input' ? (el as HTMLInputElement).type.toLowerCase() : '';
     const attrs: Record<string, string> = {};
@@ -246,7 +253,7 @@ export function scanFrame(arg: ScanArg): ScanResult {
     const name = cut(nameOf(el, tag, type), 80);
     const hints = [el.getAttribute('name'), el.id, placeholder, el.getAttribute('aria-label'), name].join(' ');
     if (type === 'password' || /(^|\s)(current|new)-password\b/.test(autocomplete)) sensitive = 'password';
-    else if (field && tag !== 'select' && /passw(or)?d|passcode|passphrase/i.test(hints)) sensitive = 'password';
+    else if (field && tag !== 'select' && PASSWORD_RE.test(hints)) sensitive = 'password';
     else if (
       field &&
       (arg.paymentFrame ||
@@ -290,6 +297,7 @@ export function scanFrame(arg: ScanArg): ScanResult {
       y: Math.round(cy + arg.offsetY),
       inViewport,
       ...(sensitive ? { sensitive } : {}),
+      ...(box ? { box } : {}),
     });
   }
 

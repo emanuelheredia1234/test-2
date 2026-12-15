@@ -215,6 +215,36 @@ describe('runLoop safeguards', () => {
     expect((await pending).outcome).toBe('stopped');
   });
 
+  it('does nothing a reply decided once the run was stopped while the model answered', async () => {
+    const ac = new AbortController();
+    deps.brain.enqueue(() => {
+      ac.abort('disabled');
+      return { toolCalls: [{ id: 'x', name: 'navigate', args: { url: 'https://acme.test/' } }] };
+    });
+    const r = await runLoop(deps, options({ signal: ac.signal }));
+    expect(r.outcome).toBe('stopped');
+    expect(deps.browser.actions.filter((a) => a.action === 'navigate')).toEqual([]);
+    const steps = await deps.repos.runs.steps(r.run.id);
+    expect(steps.map((s) => s.actions.map((a) => `${a.tool}:${a.ok}`))).toEqual([['navigate:false']]);
+  });
+
+  it('skips a snapshot-bound action that had to wait for the owner, whose page it may no longer match', async () => {
+    deps.browser.pages['https://acme.test/'] = page({ title: 'Acme', elements: [{ tag: 'a', role: 'link', name: 'Docs', attrs: { href: 'https://acme.test/docs' } }] });
+    deps.browser.url = 'https://acme.test/';
+    deps.brain
+      .enqueue(() => {
+        // The owner takes the browser while the model is answering, and hands it back a moment later.
+        deps.browser.setControl('human');
+        setTimeout(() => deps.browser.setControl('agent'), 50);
+        return { toolCalls: [{ id: 'c', name: 'click', args: { index: 1 } }] };
+      })
+      .enqueueTool('finish', { status: 'done', summary: 'ok' });
+    const r = await runLoop(deps, options());
+    expect(r.outcome).toBe('done');
+    expect(stepText(1)).toContain('skipped: the owner used the browser while this step waited');
+    expect(deps.browser.actions.filter((a) => a.action === 'click')).toEqual([]);
+  });
+
   it('skips index-based actions after the page changed and drops calls beyond six', async () => {
     deps.browser.pages['https://acme.test/'] = page({ title: 'Acme', elements: [{ tag: 'a', role: 'link', name: 'Docs', attrs: { href: 'https://acme.test/docs' } }] });
     deps.browser.pages['https://acme.test/docs'] = page({ title: 'Docs', text: 'docs' });

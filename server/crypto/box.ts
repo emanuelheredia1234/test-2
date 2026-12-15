@@ -70,7 +70,8 @@ export function createCryptoBox(config: Pick<Config, 'appSecret' | 'databaseUrl'
       const iv = Buffer.from(parts[1]!, 'base64url');
       const tag = Buffer.from(parts[2]!, 'base64url');
       const data = Buffer.from(parts[3]!, 'base64url');
-      const decipher = createDecipheriv('aes-256-gcm', encKey, iv);
+      // Only full 16-byte tags: a truncated tag would make forging a ciphertext far easier.
+      const decipher = createDecipheriv('aes-256-gcm', encKey, iv, { authTagLength: 16 });
       decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(data), decipher.final()]);
     } catch {

@@ -56,6 +56,8 @@ async function* iterate<T>(items: T[], error?: Error): AsyncGenerator<T> {
 beforeEach(() => {
   sdk.create.mockReset();
   sdk.stream.mockReset();
+  // Requests with thinking headroom stream; by default the fake stream answers with whatever create() is set to.
+  sdk.stream.mockImplementation((params: unknown, options: unknown) => ({ finalMessage: () => sdk.create(params, options) }));
   sdk.list.mockReset();
 });
 
@@ -125,6 +127,40 @@ describe('error mapping', () => {
     expect(err.retryable).toBe(kind === 'rate_limit' || kind === 'overloaded');
   });
 
+  it('treats the monthly spend cap 429 as a non-retryable billing failure, not a rate limit', async () => {
+    // shared/error-codes.md: a 429 rate_limit_error with details.error_code enforced_spend_limit_reached is the
+    // usage tier's monthly spend cap; requests fail until access resumes.
+    const capped = APIError.generate(
+      429,
+      { type: 'error', error: { type: 'rate_limit_error', message: 'You have reached your monthly spend limit.', details: { error_code: 'enforced_spend_limit_reached' } } },
+      undefined,
+      new Headers({ 'retry-after': '86400' }),
+    );
+    sdk.create.mockRejectedValue(capped);
+    const err = await failure(createAnthropicProvider('k').call(REQ));
+    expect(err).toMatchObject({ provider: 'anthropic', kind: 'auth', status: 429 });
+    expect(err.retryable).toBe(false);
+    expect(err.message).toMatch(/monthly spend limit/i);
+  });
+
+  it("passes the API's Retry-After on rate limits and overloads", async () => {
+    sdk.create.mockRejectedValueOnce(
+      APIError.generate(429, { type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } }, undefined, new Headers({ 'retry-after': '40' })),
+    );
+    expect(await failure(createAnthropicProvider('k').call(REQ))).toMatchObject({ kind: 'rate_limit', retryAfterMs: 40_000 });
+    sdk.create.mockRejectedValueOnce(httpError(529, 'overloaded_error', 'Overloaded'));
+    expect((await failure(createAnthropicProvider('k').call(REQ))).retryAfterMs).toBeUndefined();
+  });
+
+  it('hands the usage of already-billed paused requests to the brain when a resume fails', async () => {
+    sdk.create
+      .mockResolvedValueOnce(reply({ input_tokens: 1_000, output_tokens: 300 }, { stop_reason: 'pause_turn' }))
+      .mockRejectedValueOnce(httpError(529, 'overloaded_error', 'Overloaded'));
+    const err = await failure(createAnthropicProvider('k').call({ ...REQ, webSearch: true }));
+    expect(err).toMatchObject({ kind: 'overloaded', billedModel: 'claude-opus-5-5' });
+    expect(err.billedUsage).toEqual({ inputTokens: 1_000, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 300, costUsd: 0 });
+  });
+
   it('maps errors sent inside a stream by their type', async () => {
     const streamed = new APIError(undefined, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }, undefined, undefined);
     sdk.stream.mockReturnValue({ finalMessage: () => Promise.reject(streamed) });
@@ -161,11 +197,32 @@ describe('error mapping', () => {
       (_params: unknown, options: { signal: AbortSignal }) =>
         new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(new APIUserAbortError()))),
     );
-    const pending = failure(createAnthropicProvider('k').call(REQ));
+    const pending = failure(createAnthropicProvider('k').call({ ...REQ, model: 'claude-haiku-4-5' }));
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     const err = await pending;
     expect(err).toMatchObject({ kind: 'network' });
+    expect(err.message).toContain('5 minutes');
     expect(err.retryable).toBe(true);
+  });
+
+  it('allows a longer deadline when max_tokens leaves room for a long reply', async () => {
+    vi.useFakeTimers();
+    let aborted = false;
+    sdk.create.mockImplementation(
+      (_params: unknown, options: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) =>
+          options.signal.addEventListener('abort', () => {
+            aborted = true;
+            reject(new APIUserAbortError());
+          }),
+        ),
+    );
+    // Opus 5.5 at medium: 4096 + 20000 thinking headroom = 24096 max_tokens, at 15 ms per token.
+    const pending = failure(createAnthropicProvider('k').call(REQ));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(62_000);
+    expect(await pending).toMatchObject({ kind: 'network', message: expect.stringContaining('6 minutes') });
   });
 });
 

@@ -41,3 +41,13 @@ export const ROLE_PREFERENCE: Record<ModelRole, ProviderId[]> = {
   research: ['google', 'anthropic', 'openai'],
   image: ['google', 'openai'],
 };
+
+/** Where `id` stands in ROLE_PREFERENCE for each role (0 = tried first), as reported in ProviderStatus.preference. */
+export function preferenceOf(id: ProviderId): Partial<Record<ModelRole, number>> {
+  const out: Partial<Record<ModelRole, number>> = {};
+  for (const [role, order] of Object.entries(ROLE_PREFERENCE) as [ModelRole, ProviderId[]][]) {
+    const at = order.indexOf(id);
+    if (at >= 0) out[role] = at;
+  }
+  return out;
+}

@@ -30,6 +30,27 @@ function siteOf(input: string): string {
   return hostOf(/^[a-z]+:\/\//.test(raw) ? raw : `https://${raw}`) || raw.replace(/^www\./, '');
 }
 
+const bareHost = (host: string) => host.trim().toLowerCase().replace(/^www\./, '');
+
+/** A login_url the agent gives: a page of the account's own site (or a subdomain of it). */
+function loginHostFor(site: string, loginUrl: string): string | null {
+  const host = hostOf(/^[a-z][a-z0-9+.-]*:\/\//i.test(loginUrl) ? loginUrl : `https://${loginUrl}`);
+  return host && hostMatches(host, site) ? host : null;
+}
+
+/**
+ * The exact hosts credentials of `a` may be typed on: the site itself, plus the host of its sign-in page when the
+ * owner set it or it lies on the site. No other subdomain: on platforms with user subdomains (medium.com,
+ * substack.com, sites.google.com) those belong to strangers.
+ */
+export function credentialHosts(a: Pick<AccountEntry, 'site' | 'loginUrl' | 'createdBy'>): string[] {
+  const site = bareHost(a.site);
+  const hosts = [site];
+  const login = a.loginUrl ? hostOf(a.loginUrl) : '';
+  if (login && login !== site && (a.createdBy === 'owner' || hostMatches(login, site))) hosts.push(login);
+  return hosts;
+}
+
 function describeAccount(a: AccountEntry): string {
   return `[${a.id}] ${a.site} · ${a.username || '(no username)'}${a.label ? ` · ${a.label}` : ''} · ${a.status} · password ${a.hasPassword ? 'stored' : 'not stored'}${
     a.loginUrl ? ` · login ${a.loginUrl}` : ''
@@ -85,8 +106,13 @@ const saveAccount = defineTool<{
     const existing = (await repos.accounts.list({ site })).find(
       (a) => a.site === site && a.username.toLowerCase() === username.toLowerCase() && (a.campaignId === null || a.campaignId === ctx.campaign.id),
     );
+    const loginUrl = args.login_url?.trim() || undefined;
+    if (loginUrl && !loginHostFor(site, loginUrl)) return fail(`login_url must be a page of ${site} (or one of its subdomains); the account was not saved.`);
+    if (loginUrl && existing?.createdBy === 'owner' && loginUrl !== existing.loginUrl) {
+      return fail(`The ${site} account was set up by the owner: its sign-in page can only be changed by the owner in the vault. Nothing was saved.`);
+    }
     const password = args.generate_password && !existing?.hasPassword ? generatePassword(args.password_style ?? 'strong') : undefined;
-    const fields = { label: args.label, loginUrl: args.login_url?.trim() || undefined, notes: args.notes?.slice(0, 2000), status: args.status };
+    const fields = { label: args.label, loginUrl, notes: args.notes?.slice(0, 2000), status: args.status };
     const account = existing
       ? await repos.accounts.update(existing.id, { ...fields, ...(password ? { password } : {}) })
       : await repos.accounts.create({ campaignId: ctx.campaign.id, site, username, password: password ?? null, createdBy: 'agent', ...fields });
@@ -112,7 +138,11 @@ const updateAccount = defineTool<{ id: string; status?: AccountEntry['status']; 
   async run(args, ctx) {
     const a = await ctx.deps.repos.accounts.get(args.id);
     if (!a || (a.campaignId !== null && a.campaignId !== ctx.campaign.id)) return fail(`No account ${args.id}.`);
-    const updated = await ctx.deps.repos.accounts.update(a.id, { status: args.status, notes: args.notes?.slice(0, 2000), username: args.username?.trim() || undefined });
+    const username = args.username?.trim() || undefined;
+    if (username && a.createdBy === 'owner' && username !== a.username) {
+      return fail(`The ${a.site} account was set up by the owner: only the owner can change its username. Nothing was updated.`);
+    }
+    const updated = await ctx.deps.repos.accounts.update(a.id, { status: args.status, notes: args.notes?.slice(0, 2000), username });
     return updated ? ok(`Updated ${describeAccount(updated)}`) : fail(`Account ${args.id} could not be updated.`);
   },
 });
@@ -161,10 +191,10 @@ const fillCredentials = defineTool<{ account_id: string; username_index?: number
     if (!account || (account.campaignId !== null && account.campaignId !== ctx.campaign.id)) return fail(`No account ${args.account_id}. Call list_accounts.`);
     const secret = await repos.accounts.getSecret(account.id);
     const host = hostOf(browser.status().url ?? '');
-    const loginHost = account.loginUrl ? hostOf(account.loginUrl) : '';
-    if (!host || !(hostMatches(host, account.site) || (loginHost && hostMatches(host, loginHost)))) {
+    const hosts = credentialHosts(account);
+    if (!host || !hosts.includes(host)) {
       return fail(
-        `The current page (${host || 'no page'}) does not belong to ${account.site}. Credentials are only typed into their own site: open ${account.loginUrl ?? `the sign-in page of ${account.site}`} first.`,
+        `The current page (${host || 'no page'}) does not belong to ${account.site}. Credentials are only typed on ${hosts.join(' or ')}: open ${account.loginUrl ?? `the sign-in page of ${account.site}`} first. If this site signs in on another address, ask the owner to set it as the account's sign-in page in the vault.`,
       );
     }
 
@@ -191,12 +221,12 @@ const fillCredentials = defineTool<{ account_id: string; username_index?: number
     const scrub = (text: string) => (secret?.password ? text.split(secret.password).join('••••') : text);
     if (userIdx !== undefined) {
       if (!account.username) return fail(`The vault entry for ${account.site} has no username.`);
-      const r = await browser.type({ index: userIdx, text: account.username, clear: true, enter: submit && passIdx === undefined });
+      const r = await browser.type({ index: userIdx, text: account.username, clear: true, enter: submit && passIdx === undefined, onlyHosts: hosts });
       if (!r.ok) return fail(`Could not type the username into [${userIdx}]: ${scrub(r.message)}`);
       done.push(`typed the username into [${userIdx}]`);
     }
     if (passIdx !== undefined && secret?.password) {
-      const r = await browser.type({ index: passIdx, text: secret.password, clear: true, enter: submit });
+      const r = await browser.type({ index: passIdx, text: secret.password, clear: true, enter: submit, onlyHosts: hosts, secret: true });
       if (!r.ok) return fail(`Could not type the password into [${passIdx}]: ${scrub(r.message)}`);
       done.push(`typed the password into [${passIdx}]`);
     }

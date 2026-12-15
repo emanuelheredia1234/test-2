@@ -8,7 +8,7 @@ import { BudgetExceededError, NoProviderError, badRequest } from '../util/errors
 import { createLogger, type Logger } from '../util/log';
 import { errorMessage, extractJson, isAbortError, sleep, startOfUtcDay, truncate, withTimeout } from '../util/misc';
 import { estimateCost, estimateImageCost, type ProviderPricing } from './pricing';
-import { DEFAULT_FACTORIES, PROVIDER_DEFAULTS, PROVIDER_LABELS, PROVIDER_PRICING, ROLE_PREFERENCE } from './providers';
+import { DEFAULT_FACTORIES, PROVIDER_DEFAULTS, PROVIDER_LABELS, PROVIDER_PRICING, ROLE_PREFERENCE, preferenceOf } from './providers';
 import { LlmError, type Brain, type CallMeta, type Capability, type LlmProvider, type LlmRequest, type ProviderFactory, type Usage } from './types';
 
 export interface BrainOptions {
@@ -22,6 +22,8 @@ export interface BrainOptions {
 
 /** Waits before retry 1, 2 and 3 of a transient error (each jittered by ±20 %). */
 const RETRY_DELAYS_MS = [1_000, 4_000, 10_000];
+/** A provider's Retry-After lengthens a wait up to this much; a longer request skips to the next provider. */
+const MAX_RETRY_AFTER_MS = 90_000;
 const MODELS_TTL_MS = 10 * 60_000;
 const KEY_CHECK_TIMEOUT_MS = 60_000;
 const MAX_KEY_LENGTH = 2_000;
@@ -45,6 +47,8 @@ interface Candidate {
 }
 
 type Supports = (client: LlmProvider) => boolean;
+/** Records work a failed attempt was already billed for. */
+type Charge = (c: Candidate, usage: Usage, model?: string) => Promise<void>;
 
 const hasImage: Supports = (p) => typeof p.generateImage === 'function';
 const hasVideo: Supports = (p) => typeof p.analyzeVideo === 'function';
@@ -92,7 +96,11 @@ function toLlmError(err: unknown, provider: ProviderId, signal?: AbortSignal): L
 /** Provider error messages must never carry the key itself into logs, the dashboard or the caller. */
 function redact(err: LlmError, key: string): LlmError {
   if (key.length < 8 || !err.message.includes(key)) return err;
-  return new LlmError(err.provider, err.kind, err.message.replaceAll(key, '[redacted]'), err.status);
+  return new LlmError(err.provider, err.kind, err.message.replaceAll(key, '[redacted]'), err.status, {
+    billedUsage: err.billedUsage,
+    billedModel: err.billedModel,
+    retryAfterMs: err.retryAfterMs,
+  });
 }
 
 function isUnknownModel(err: LlmError): boolean {
@@ -252,16 +260,22 @@ export function createBrain(opts: BrainOptions): Brain {
     }
   }
 
-  /** Retries transient errors of one candidate with jittered backoff; the wait is abortable. */
-  async function attemptWithRetries<T>(c: Candidate, signal: AbortSignal | undefined, run: (c: Candidate) => Promise<T>, retry: boolean): Promise<T> {
+  /**
+   * Retries transient errors of one candidate with jittered backoff (at least the provider's Retry-After, up to
+   * MAX_RETRY_AFTER_MS); the wait is abortable. Work a failed attempt was already billed for goes to `charge`.
+   */
+  async function attemptWithRetries<T>(c: Candidate, signal: AbortSignal | undefined, run: (c: Candidate) => Promise<T>, retry: boolean, charge?: Charge): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw toLlmError(null, c.provider, signal);
       try {
         return await run(c);
       } catch (raw) {
+        if (raw instanceof LlmError && raw.billedUsage && charge) await charge(c, raw.billedUsage, raw.billedModel);
         const err = redact(toLlmError(raw, c.provider, signal), c.key);
         if (!retry || !err.retryable || attempt >= RETRY_DELAYS_MS.length) throw err;
-        const wait = jitter(RETRY_DELAYS_MS[attempt]);
+        const asked = err.retryAfterMs ?? 0;
+        if (asked > MAX_RETRY_AFTER_MS) throw err;
+        const wait = Math.max(jitter(RETRY_DELAYS_MS[attempt]), asked);
         log.warn(`${c.provider}/${c.model} ${err.kind}: ${truncate(err.message, 300)} - retry ${attempt + 1}/${RETRY_DELAYS_MS.length} in ${(wait / 1000).toFixed(1)}s`);
         try {
           await sleep(wait, signal);
@@ -276,13 +290,19 @@ export function createBrain(opts: BrainOptions): Brain {
    * Tries the candidates in order. Falls through on `auth`, exhausted retries (skipping the rest of that provider)
    * and on an unknown/unavailable model; every other error - and any answer, refusals included - ends the search.
    */
-  async function runWithFallback<T>(list: Candidate[], signal: AbortSignal | undefined, run: (c: Candidate) => Promise<T>, retry = true): Promise<{ value: T; via: Candidate }> {
+  async function runWithFallback<T>(
+    list: Candidate[],
+    signal: AbortSignal | undefined,
+    run: (c: Candidate) => Promise<T>,
+    retry = true,
+    charge?: Charge,
+  ): Promise<{ value: T; via: Candidate }> {
     let last: LlmError | null = null;
     const skip = new Set<ProviderId>();
     for (const c of list) {
       if (skip.has(c.provider)) continue;
       try {
-        const value = await attemptWithRetries(c, signal, run, retry);
+        const value = await attemptWithRetries(c, signal, run, retry, charge);
         lastErrors.delete(c.provider);
         if (last) log.info(`answered by ${c.provider}/${c.model} after ${last.provider} failed`);
         return { value, via: c };
@@ -310,7 +330,11 @@ export function createBrain(opts: BrainOptions): Brain {
     await checkBudget();
     const list = await candidates(meta.role);
     if (list.length === 0) throw await noProvider(`serve the "${meta.role}" role`);
-    const { value, via } = await runWithFallback(list, req.signal, (c) => c.client.call({ ...req, model: c.model }));
+    const charge: Charge = async (c, billed, served = c.model) => {
+      const base = cleanUsage(billed);
+      await record(meta, meta.role, c.provider, served, { ...base, costUsd: estimateCost(PROVIDER_PRICING[c.provider], served, base) });
+    };
+    const { value, via } = await runWithFallback(list, req.signal, (c) => c.client.call({ ...req, model: c.model }), true, charge);
     const model = value.model || via.model;
     const base = cleanUsage(value.usage);
     const usage = { ...base, costUsd: estimateCost(PROVIDER_PRICING[via.provider], model, base) };
@@ -346,7 +370,12 @@ export function createBrain(opts: BrainOptions): Brain {
     const { role, supports, what } = CAPABILITIES[cap];
     const list = await candidates(role, supports);
     if (list.length === 0) throw await noProvider(what);
-    const { value, via } = await runWithFallback(list, signal, (c) => run(c) ?? unsupported(c, what), retry);
+    // A failed run that was already billed (e.g. deep research cancelled at its deadline) still counts.
+    const charge: Charge = async (c, billed, served = c.model) => {
+      const base = cleanUsage(billed);
+      await record(meta, role, c.provider, served, { ...base, costUsd: price(PROVIDER_PRICING[c.provider], served, base) });
+    };
+    const { value, via } = await runWithFallback(list, signal, (c) => run(c) ?? unsupported(c, what), retry, charge);
     const model = value.model || via.model;
     const base = cleanUsage(value.usage);
     const usage = { ...base, costUsd: price(PROVIDER_PRICING[via.provider], model, base) };
@@ -364,6 +393,7 @@ export function createBrain(opts: BrainOptions): Brain {
       keyHint: k ? keyHint(k.key) : null,
       lastError: lastErrors.get(id) ?? null,
       defaults: { ...PROVIDER_DEFAULTS[id] },
+      preference: preferenceOf(id),
     };
   }
 

@@ -25,7 +25,13 @@ export interface MurmurPost {
 }
 
 export interface SocialSite extends FixtureSite {
-  state: { users: Map<string, MurmurUser>; sessions: Map<string, string>; posts: MurmurPost[] };
+  state: {
+    users: Map<string, MurmurUser>;
+    sessions: Map<string, string>;
+    posts: MurmurPost[];
+    /** Every POST /login as the handler received it (to check what a sign-in really sent). */
+    logins: { email: string; password: string; ok: boolean }[];
+  };
 }
 
 function layout(title: string, main: string): string {
@@ -44,7 +50,7 @@ ${main}
 }
 
 export function socialSite(): SocialSite {
-  const state: SocialSite['state'] = { users: new Map(), sessions: new Map(), posts: [] };
+  const state: SocialSite['state'] = { users: new Map(), sessions: new Map(), posts: [], logins: [] };
   let nextPost = 1;
 
   const currentUser = (req: FixtureRequest): MurmurUser | null => {
@@ -120,6 +126,7 @@ ${req.query.get('error') ? '<p role="alert">Wrong email or password.</p>' : ''}
       'POST /login': (req) => {
         const email = (req.form.email ?? '').trim().toLowerCase();
         const user = state.users.get(email);
+        state.logins.push({ email, password: req.form.password ?? '', ok: !!user && user.password === (req.form.password ?? '') });
         if (!user || user.password !== (req.form.password ?? '')) return redirect('/login?error=1');
         const token = randomBytes(18).toString('hex');
         state.sessions.set(token, email);

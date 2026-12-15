@@ -18,6 +18,7 @@ import type { ModelInfo, ModelRole } from '../../shared/types';
 import { createLogger } from '../util/log';
 import { errorMessage, hostMatches, hostOf, isPlainObject, newId, sleep, truncate } from '../util/misc';
 import type { ProviderPricing } from './pricing';
+import { durationToMs } from './retry-after';
 import {
   LlmError,
   ZERO_USAGE,
@@ -116,6 +117,13 @@ const BLOCKED_REASONS = new Set([
 ]);
 const THINKING_LEVEL = { low: ThinkingLevel.LOW, medium: ThinkingLevel.MEDIUM, high: ThinkingLevel.HIGH } as const;
 const THINKING_BUDGET = { low: 1024, medium: 4096, high: 16384 } as const;
+/**
+ * maxOutputTokens caps thinking plus the visible answer (ai.google.dev thinking docs, "Token limits"), so the
+ * caller's limit (sized for the answer) gets this much room on top on thinking models, by effort.
+ */
+const THINKING_HEADROOM = { low: 8_000, medium: 20_000, high: 40_000 } as const;
+/** Per-request output cap that every current model accepts (direct non-streaming Carbon/Argon calls stop at 32K). */
+const MAX_OUTPUT_WITH_THINKING = 32_768;
 const VIDEO_SYSTEM =
   'Answer the question using only what is shown and said in the video. If the video does not answer it, say so plainly.';
 
@@ -205,12 +213,14 @@ export const createGoogleProvider: ProviderFactory = (apiKey) => {
       if (!FINISHED_STATUSES.has(interaction.status)) {
         // Stop server-side work (and billing) for a run we are giving up on.
         try {
-          await client.interactions.cancel(interaction.id, null, { signal: AbortSignal.timeout(15_000) });
+          const cancelled = await client.interactions.cancel(interaction.id, null, { signal: AbortSignal.timeout(15_000) });
+          if (cancelled?.usage) interaction = { ...interaction, usage: cancelled.usage };
         } catch (cancelErr) {
           log.warn('could not cancel deep research interaction', errorMessage(cancelErr));
         }
       }
-      throw toLlmError(err, req.signal);
+      // The run was started, so Google bills it even though it produced no report: the brain must count it.
+      throw toLlmError(err, req.signal).withDetails({ billedUsage: interactionUsage(interaction.usage), billedModel: agent });
     }
   }
 
@@ -276,11 +286,11 @@ export const createGoogleProvider: ProviderFactory = (apiKey) => {
       const fileUri = youtubeUrl(req.url);
       if (!fileUri) throw new LlmError('google', 'invalid_request', 'Only public YouTube video URLs can be analysed');
       if (!req.question.trim()) throw new LlmError('google', 'invalid_request', 'The question about the video is empty');
+      const thinking = thinkingFor(req.model, 'medium');
       const config: GenerateContentConfig = {
         systemInstruction: { parts: [{ text: VIDEO_SYSTEM }] },
-        maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
+        maxOutputTokens: outputLimit(DEFAULT_MAX_OUTPUT_TOKENS, thinking ? 'medium' : null),
       };
-      const thinking = thinkingFor(req.model, 'medium', DEFAULT_MAX_OUTPUT_TOKENS);
       if (thinking) config.thinkingConfig = thinking;
       const contents: Content[] = [{ role: 'user', parts: [{ fileData: { fileUri } }, { text: req.question }] }];
       return parseResponse(await generate(req.model, contents, config, req.signal), req.model);
@@ -293,10 +303,11 @@ export const createGoogleProvider: ProviderFactory = (apiKey) => {
 // ───────────────────────────────────────────────────────────── request building
 
 function buildConfig(req: LlmRequest): GenerateContentConfig {
-  const maxOutputTokens = req.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
-  const config: GenerateContentConfig = { maxOutputTokens };
+  const answerTokens = req.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  const effort = req.effort ?? 'medium';
+  const thinking = thinkingFor(req.model, effort);
+  const config: GenerateContentConfig = { maxOutputTokens: outputLimit(answerTokens, thinking ? effort : null) };
   if (req.system.trim()) config.systemInstruction = { parts: [{ text: req.system }] };
-  const thinking = thinkingFor(req.model, req.effort ?? 'medium', maxOutputTokens);
   if (thinking) config.thinkingConfig = thinking;
   const tools: Tool[] = [];
   if (req.tools?.length) {
@@ -325,12 +336,18 @@ function userContent(req: LlmRequest): Content {
   return { role: 'user', parts };
 }
 
-function thinkingFor(model: string, effort: 'low' | 'medium' | 'high', maxOutputTokens: number): ThinkingConfig | undefined {
+/** maxOutputTokens for a call whose visible answer needs `answerTokens`, plus thinking room when `effort` is set. */
+function outputLimit(answerTokens: number, effort: 'low' | 'medium' | 'high' | null): number {
+  if (!effort) return answerTokens;
+  return Math.max(answerTokens, Math.min(MAX_OUTPUT_WITH_THINKING, answerTokens + THINKING_HEADROOM[effort]));
+}
+
+function thinkingFor(model: string, effort: 'low' | 'medium' | 'high'): ThinkingConfig | undefined {
   const id = bareId(model);
   if (id.startsWith('gemma-') || IMAGE_MODEL.test(id)) return undefined;
-  // Gemini 2.x only understands token budgets (and shares maxOutputTokens with thinking).
+  // Gemini 2.x only understands token budgets; the budget fits inside the headroom outputLimit() adds.
   if (/^gemini-2\./.test(id)) {
-    return { thinkingBudget: Math.max(512, Math.min(THINKING_BUDGET[effort], Math.floor(maxOutputTokens / 2))) };
+    return { thinkingBudget: THINKING_BUDGET[effort] };
   }
   return { thinkingLevel: THINKING_LEVEL[effort] };
 }
@@ -554,7 +571,7 @@ function bareId(model: string): string {
 }
 
 /** Pulls `{error:{message,status,details[].reason}}` out of an SDK error message that embeds the JSON body. */
-function googleErrorDetail(raw: string): { message: string; reason: string } {
+function googleErrorDetail(raw: string): { message: string; reason: string; retryDelay?: string } {
   const start = raw.indexOf('{');
   if (start >= 0) {
     try {
@@ -564,7 +581,9 @@ function googleErrorDetail(raw: string): { message: string; reason: string } {
         const details = Array.isArray(error.details) ? error.details : [];
         const reason = details.map((d) => (isPlainObject(d) && typeof d.reason === 'string' ? d.reason : '')).find(Boolean);
         const status = typeof error.status === 'string' ? error.status : '';
-        return { message: typeof error.message === 'string' ? error.message : raw, reason: reason ?? status };
+        // google.rpc.RetryInfo on a 429 says how long to back off ("40s").
+        const retryDelay = details.map((d) => (isPlainObject(d) && typeof d.retryDelay === 'string' ? d.retryDelay : '')).find(Boolean);
+        return { message: typeof error.message === 'string' ? error.message : raw, reason: reason ?? status, retryDelay };
       }
     } catch {
       // not JSON: use the raw message
@@ -586,12 +605,12 @@ function toLlmError(err: unknown, signal?: AbortSignal): LlmError {
   if (err instanceof LlmError) return err;
   if (signal?.aborted) return new LlmError('google', 'aborted', 'The request was aborted');
   const status = statusOf(err);
-  const { message: detail, reason } = googleErrorDetail(errorMessage(err));
+  const { message: detail, reason, retryDelay } = googleErrorDetail(errorMessage(err));
   const message = truncate(`Gemini API${status ? ` ${status}` : ''}: ${detail.trim() || 'request failed'}`, 500);
   if (status !== undefined) {
     if (status === 401 || status === 403) return new LlmError('google', 'auth', message, status);
     if (status === 402) return new LlmError('google', 'auth', `${message} (billing: add credits to the Google AI Studio project)`, status);
-    if (status === 429) return new LlmError('google', 'rate_limit', message, status);
+    if (status === 429) return new LlmError('google', 'rate_limit', message, status, { retryAfterMs: durationToMs(retryDelay) });
     if (status === 408 || status === 499) return new LlmError('google', 'network', message, status);
     if (status >= 500) return new LlmError('google', 'overloaded', message, status);
     if (reason === 'API_KEY_INVALID' || /api key (not valid|expired|invalid)/i.test(detail)) {

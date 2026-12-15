@@ -23,6 +23,8 @@ export interface PageElement {
   inViewport: boolean;
   /** Set for inputs the agent must treat specially. */
   sensitive?: 'password' | 'payment';
+  /** Visible part of the element in viewport CSS pixels (elements in the viewport only): matches a coordinate click to its element. */
+  box?: { x: number; y: number; width: number; height: number };
 }
 
 export interface PageSnapshot {
@@ -83,6 +85,16 @@ export interface TypeOptions {
    * otherwise type() refuses with ok=false.
    */
   allowPayment?: boolean;
+  /**
+   * Type only when both the page and the frame that holds the target element are on one of these hosts (exact
+   * match, "www." ignored); otherwise refuse with ok=false. Requires `index`. Used for vault credentials.
+   */
+  onlyHosts?: string[];
+  /**
+   * The text is a secret (a vault password): the controller remembers it and keeps it out of later snapshots
+   * (element values and names, page text) and page reads, and withholds the screenshot while it is shown in clear.
+   */
+  secret?: boolean;
 }
 
 export interface ScrollOptions {

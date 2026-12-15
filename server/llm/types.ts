@@ -152,16 +152,47 @@ export type LlmErrorKind =
   | 'aborted'
   | 'unknown';
 
+/** Optional facts an adapter can attach to an LlmError. */
+export interface LlmErrorDetails {
+  /**
+   * Work the provider already billed before the call failed (a deep-research run that timed out or failed,
+   * earlier requests of a multi-request call). The brain records it so the daily budget sees the spend.
+   * Token counts may be all zero when the provider reported none; the brain then prices it conservatively.
+   */
+  billedUsage?: Usage;
+  /** Model the billed work ran on, when it differs from the requested one (priced by this id). */
+  billedModel?: string;
+  /** How long the provider asked us to wait before retrying (Retry-After), in milliseconds. */
+  retryAfterMs?: number;
+}
+
 /** Every adapter converts SDK errors into this. */
 export class LlmError extends Error {
+  public readonly billedUsage?: Usage;
+  public readonly billedModel?: string;
+  public readonly retryAfterMs?: number;
   constructor(
     public readonly provider: ProviderId,
     public readonly kind: LlmErrorKind,
     message: string,
     public readonly status?: number,
+    details: LlmErrorDetails = {},
   ) {
     super(message);
     this.name = 'LlmError';
+    if (details.billedUsage) this.billedUsage = details.billedUsage;
+    if (details.billedModel) this.billedModel = details.billedModel;
+    if (details.retryAfterMs !== undefined && Number.isFinite(details.retryAfterMs) && details.retryAfterMs > 0) {
+      this.retryAfterMs = details.retryAfterMs;
+    }
+  }
+  /** The same error carrying `details` as well (the originals win where both are set). */
+  withDetails(details: LlmErrorDetails): LlmError {
+    return new LlmError(this.provider, this.kind, this.message, this.status, {
+      billedUsage: this.billedUsage ?? details.billedUsage,
+      billedModel: this.billedModel ?? details.billedModel,
+      retryAfterMs: this.retryAfterMs ?? details.retryAfterMs,
+    });
   }
   get retryable(): boolean {
     return this.kind === 'rate_limit' || this.kind === 'overloaded' || this.kind === 'network';

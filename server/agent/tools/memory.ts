@@ -28,7 +28,9 @@ export async function upsertMemory(
   const title = input.title.trim().slice(0, 200);
   const key = normalizeTitle(title);
   const candidates = await deps.repos.memories.list({ campaignId: input.campaignId, kinds: [input.kind], status: 'all', limit: 1000 });
-  const existing = candidates.find((m) => m.campaignId === input.campaignId && normalizeTitle(m.title) === key);
+  // The owner's own memories are never overwritten by the agent: a same-titled agent memory is kept beside them.
+  const mayReplace = (m: Memory) => m.createdBy !== 'owner' || input.createdBy === 'owner';
+  const existing = candidates.find((m) => m.campaignId === input.campaignId && normalizeTitle(m.title) === key && mayReplace(m));
   let memory: Memory | null;
   if (existing) {
     memory = await deps.repos.memories.update(existing.id, {
@@ -62,6 +64,10 @@ export async function upsertMemory(
   });
   return { memory, created: !existing };
 }
+
+/** The agent's own memories rank at most this high; 5 is left to the owner and the seeded playbook. */
+const AGENT_MAX_IMPORTANCE = 4;
+const agentImportance = (n: number | undefined) => (n === undefined ? undefined : Math.max(1, Math.min(AGENT_MAX_IMPORTANCE, Math.round(n))));
 
 function visible(m: Memory, ctx: ToolContext): boolean {
   return m.campaignId === null || m.campaignId === ctx.campaign.id;
@@ -137,7 +143,7 @@ const saveMemory = defineTool<{
       title: str('Short, specific, searchable title, e.g. "Posting a link post on LinkedIn".'),
       content: str('The knowledge itself: specific and actionable, under ~300 words.'),
       tags: strList('A few lowercase keywords (site, channel, topic).'),
-      importance: int('1 (minor) to 5 (core principle). Default 3.'),
+      importance: int(`1 (minor) to ${AGENT_MAX_IMPORTANCE} (core principle). Default 3. (5 is reserved for the owner.)`),
       source: str('Where it came from: URL, book, "own results run_x", "owner".'),
       scope: str('"campaign" (default) or "global".', ['campaign', 'global']),
     },
@@ -154,7 +160,7 @@ const saveMemory = defineTool<{
         title: args.title,
         content: args.content.trim(),
         tags: args.tags,
-        importance: args.importance,
+        importance: agentImportance(args.importance),
         source: args.source,
       },
       { runId: ctx.run.id },
@@ -174,7 +180,7 @@ const updateMemory = defineTool<{ id: string; title?: string; content?: string; 
       title: str('New title.'),
       content: str('New full content (replaces the old text).'),
       tags: strList('New tags (replace the old ones).'),
-      importance: int('1-5.'),
+      importance: int(`1-${AGENT_MAX_IMPORTANCE}.`),
       archive: bool('true archives the memory, false restores it.'),
     },
     ['id'],
@@ -183,11 +189,14 @@ const updateMemory = defineTool<{ id: string; title?: string; content?: string; 
     const { repos, bus } = ctx.deps;
     const m = await repos.memories.get(args.id);
     if (!m || !visible(m, ctx)) return fail(`No memory ${args.id}.`);
+    if (m.createdBy === 'owner') {
+      return fail(`[${m.id}] was written by the owner, so you cannot change or archive it. If it looks wrong or outdated, ask the owner (ask_owner) and save your own note beside it.`);
+    }
     const updated = await repos.memories.update(m.id, {
       title: args.title?.trim() || undefined,
       content: args.content?.trim() || undefined,
       tags: args.tags,
-      importance: args.importance,
+      importance: agentImportance(args.importance),
       status: args.archive === undefined ? undefined : args.archive ? 'archived' : 'active',
     });
     if (!updated) return fail(`Memory ${args.id} could not be updated.`);

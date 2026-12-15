@@ -17,7 +17,7 @@ export interface Rest {
   wakeAt: Date | null;
 }
 
-/** The status line shown while the work runs. */
+/** The status line shown while the work runs, next to the "Working" label: for a task, just its title. */
 export function describeWork(work: Work): string {
   switch (work.kind) {
     case 'onboard':
@@ -29,7 +29,7 @@ export function describeWork(work: Work): string {
     case 'learn':
       return `Learning sprint for "${work.campaign.name}".`;
     case 'task':
-      return `Working on: ${work.task.title}`;
+      return work.task.title;
   }
 }
 
@@ -155,7 +155,7 @@ async function rest(env: CycleEnv, campaigns: Campaign[], ready: Campaign[], set
     return {
       kind: 'rest',
       phase: 'waiting_human',
-      detail: `Waiting for you: ${blocked} ${blocked === 1 ? 'task needs' : 'tasks need'} your answer or approval.${upcoming}`,
+      detail: `${blocked} ${blocked === 1 ? 'task needs' : 'tasks need'} your answer or approval.${upcoming}`,
       wakeAt,
     };
   }

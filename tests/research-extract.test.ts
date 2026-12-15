@@ -1,5 +1,6 @@
+import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { cleanText, decodeText, extractHtml } from '../server/research/extract';
+import { cleanText, decodeText, extractDocx, extractHtml, extractPdf, MAX_PDF_PAGES } from '../server/research/extract';
 
 // ───────────────────────────────────────────────────────────── fixtures
 
@@ -83,5 +84,140 @@ describe('text helpers', () => {
     expect(decodeText(Buffer.from([0x63, 0x61, 0x66, 0xe9]))).toBe('café');
     expect(decodeText(Buffer.from([0x63, 0x61, 0x66, 0xe9]), 'iso-8859-1')).toBe('café');
     expect(decodeText(Buffer.from('naïve', 'utf8'))).toBe('naïve');
+  });
+});
+
+// ───────────────────────────────────────────────────────────── Word documents (zip bombs)
+
+/** Zip with deflated entries; `declared` overrides the uncompressed size written in both headers (a lying archive). */
+function deflatedZip(entries: { name: string; content: Buffer; declared?: number }[]): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const e of entries) {
+    const comp = zlib.deflateRawSync(e.content, { level: 9 });
+    const name = Buffer.from(e.name);
+    const crc = zlib.crc32(e.content);
+    const size = e.declared ?? e.content.length;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(comp.length, 18);
+    local.writeUInt32LE(size, 22);
+    local.writeUInt16LE(name.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(comp.length, 20);
+    central.writeUInt32LE(size, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, name, comp);
+    centrals.push(central, name);
+    offset += 30 + name.length + comp.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
+
+function docxEntries(documentXml: Buffer, declared?: number) {
+  return [
+    {
+      name: '[Content_Types].xml',
+      content: Buffer.from(
+        '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+          '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      ),
+    },
+    {
+      name: '_rels/.rels',
+      content: Buffer.from(
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+      ),
+    },
+    { name: 'word/document.xml', content: documentXml, declared },
+  ];
+}
+
+const docXml = (inner: Buffer | string) =>
+  Buffer.concat([
+    Buffer.from('<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>'),
+    Buffer.from(inner),
+    Buffer.from('</w:t></w:r></w:p></w:body></w:document>'),
+  ]);
+
+describe('extractDocx', () => {
+  it('reads a deflated Word document', async () => {
+    const doc = await extractDocx(deflatedZip(docxEntries(docXml('Sourdough delivered daily'))), 1000);
+    expect(doc.text).toBe('Sourdough delivered daily');
+  });
+
+  it('refuses a zip bomb whose headers under-declare the inflated size, without inflating it', async () => {
+    // 64 MB of text compresses to ~64 KB; the archive claims the entry is 1000 bytes.
+    const bomb = deflatedZip(docxEntries(docXml(Buffer.alloc(64 * 1024 * 1024, 0x41)), 1000));
+    expect(bomb.length).toBeLessThan(200_000);
+    await expect(extractDocx(bomb, 1000)).rejects.toThrow('too large');
+  });
+});
+
+// ───────────────────────────────────────────────────────────── PDF work caps
+
+/** PDF with `n` pages; only page `textOn` (1-based) carries text. */
+function manyPagePdf(n: number, textOn = 0): Buffer {
+  const parts: string[] = ['%PDF-1.4\n'];
+  const offsets: number[] = [];
+  let len = parts[0]!.length;
+  const add = (s: string) => {
+    parts.push(s);
+    len += Buffer.byteLength(s);
+  };
+  offsets[1] = len;
+  add('1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n');
+  offsets[2] = len;
+  add(`2 0 obj<</Type/Pages/Count ${n}/MediaBox[0 0 200 200]/Kids[${Array.from({ length: n }, (_, i) => `${i + 5} 0 R`).join(' ')}]>>endobj\n`);
+  offsets[3] = len;
+  add('3 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n');
+  const stream = 'BT /F1 12 Tf 10 100 Td (Hidden on a late page) Tj ET';
+  offsets[4] = len;
+  add(`4 0 obj<</Length ${stream.length}>>stream\n${stream}\nendstream endobj\n`);
+  for (let i = 0; i < n; i++) {
+    offsets[i + 5] = len;
+    const content = i + 1 === textOn ? '/Contents 4 0 R/Resources<</Font<</F1 3 0 R>>>>' : '';
+    add(`${i + 5} 0 obj<</Type/Page/Parent 2 0 R${content}>>endobj\n`);
+  }
+  const xref = len;
+  const total = n + 5;
+  add(`xref\n0 ${total}\n0000000000 65535 f \n${offsets.slice(1).map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`);
+  add(`trailer<</Size ${total}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`);
+  return Buffer.from(parts.join(''), 'latin1');
+}
+
+describe('extractPdf', () => {
+  it('reads text within the page cap', async () => {
+    const pdf = await extractPdf(manyPagePdf(20, 7), 1000);
+    expect(pdf).toMatchObject({ pages: 20, text: 'Hidden on a late page', truncated: false });
+  });
+
+  it('stops after MAX_PDF_PAGES pages of a text-less PDF and says the text is incomplete', async () => {
+    const pages = MAX_PDF_PAGES + 700;
+    const started = Date.now();
+    const pdf = await extractPdf(manyPagePdf(pages, pages), 1000);
+    expect(pdf.pages).toBe(pages);
+    expect(pdf.text).toBe('');
+    expect(pdf.truncated).toBe(true);
+    expect(Date.now() - started).toBeLessThan(15_000);
   });
 });

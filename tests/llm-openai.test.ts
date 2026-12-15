@@ -351,6 +351,21 @@ describe('openai error mapping', () => {
     expect(err.provider).toBe('openai');
   });
 
+  it("passes the API's Retry-After on rate limits", async () => {
+    handler = () => {
+      const res = apiError(429, 'Rate limit reached', 'rate_limit_exceeded');
+      res.headers.set('retry-after-ms', '35000');
+      return res;
+    };
+    expect(await failure(createOpenAIProvider(KEY).call(base()))).toMatchObject({ kind: 'rate_limit', retryAfterMs: 35_000 });
+    handler = () => {
+      const res = apiError(429, 'Rate limit reached', 'rate_limit_exceeded');
+      res.headers.set('retry-after', '20');
+      return res;
+    };
+    expect(await failure(createOpenAIProvider(KEY).call(base()))).toMatchObject({ kind: 'rate_limit', retryAfterMs: 20_000 });
+  });
+
   it.each([
     [400, 'invalid_prompt'],
     [403, 'misalignment_policy_violation'],
@@ -575,6 +590,20 @@ describe('openai deep research', () => {
     const err = await pending;
     expect(err.kind).toBe('aborted');
     expect(sent.at(-1)!.path).toBe('/v1/responses/resp_bg/cancel');
+  });
+
+  it('reports the usage of a run it gives up on or that fails, so the brain can charge it', async () => {
+    vi.useFakeTimers();
+    route([json(oaResponse({ id: 'resp_bg', status: 'in_progress', output: [], usage: null }))]);
+    const timedOut = failure(createOpenAIProvider(KEY).deepResearch!({ model: 'gpt-6.3-astra', question: 'q', maxMinutes: 1 }));
+    await vi.advanceTimersByTimeAsync(75_000);
+    // usage comes from the cancelled response returned by the cancel call
+    expect(await timedOut).toMatchObject({ billedModel: 'gpt-6.3-astra', billedUsage: { inputTokens: 1200, outputTokens: 80 } });
+
+    route([json(oaResponse({ id: 'resp_bg', status: 'failed', error: { code: 'server_error', message: 'boom' }, output: [], usage: usage(30_000, 0, 0, 9_000) }))]);
+    const failed = failure(createOpenAIProvider(KEY).deepResearch!({ model: 'gpt-6.3-astra', question: 'q' }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await failed).toMatchObject({ kind: 'overloaded', billedUsage: { inputTokens: 30_000, outputTokens: 9_000 } });
   });
 
   it('throws when the run fails', async () => {

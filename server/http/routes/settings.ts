@@ -2,9 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { AppState, ProviderId } from '../../../shared/types';
 import { MODEL_ROLES, PROVIDER_IDS } from '../../../shared/types';
-import { notFound } from '../../util/errors';
+import type { NotifyTestResult, UsageSummary } from '../../../shared/api';
+import { badRequest, notFound } from '../../util/errors';
+import { startOfUtcDay } from '../../util/misc';
+import { deliverNotification } from '../../util/notify';
 import type { HttpContext } from '../context';
-import { oneOf, parseBody } from '../validate';
+import { oneOf, parseBody, queryInt } from '../validate';
 
 const modelChoice = z.object({ provider: oneOf(PROVIDER_IDS), model: z.string().trim().min(1).max(120) }).nullable().optional();
 
@@ -112,6 +115,40 @@ export function settingsRoutes(ctx: HttpContext): Router {
     const settings = await deps.settings.update(parseBody(settingsPatch, req.body));
     deps.supervisor.wake();
     res.json(settings);
+  });
+
+  router.post('/settings/notify-test', async (_req, res) => {
+    const { notifyWebhookUrl } = await deps.settings.get();
+    if (!notifyWebhookUrl) throw badRequest('Save a notification webhook address first, then send a test.');
+    const result = await deliverNotification(notifyWebhookUrl, {
+      type: 'test',
+      title: `Test notification from ${deps.config.appName}`,
+      detail: 'This is a test sent from Settings → Notifications. Messages like this one arrive when the agent needs you, and for new leads and sales.',
+      url: `${deps.publicBaseUrl()}/settings/notifications`,
+    });
+    ctx.log.info(result.ok ? 'test notification delivered' : `test notification failed: ${result.message}`);
+    const body: NotifyTestResult = {
+      ok: result.ok,
+      status: result.status,
+      message: result.ok ? `Sent. ${result.message}` : result.message,
+    };
+    res.json(body);
+  });
+
+  router.get('/usage', async (req, res) => {
+    const days = queryInt(req, 'days', { min: 1, max: 365 }) ?? 30;
+    const since = new Date(startOfUtcDay().getTime() - (days - 1) * 86_400_000);
+    const rows = await deps.repos.usage.breakdown(since);
+    const totals = { calls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 };
+    for (const r of rows) {
+      totals.calls += r.calls;
+      totals.inputTokens += r.inputTokens;
+      totals.cachedTokens += r.cachedTokens;
+      totals.outputTokens += r.outputTokens;
+      totals.costUsd += r.costUsd;
+    }
+    const body: UsageSummary = { days, since: since.toISOString(), rows, totals };
+    res.json(body);
   });
 
   router.get('/providers', async (_req, res) => {

@@ -5,6 +5,7 @@ import { errorMessage, Mutex, newId, slugify, truncate } from '../util/misc';
 import { requireCampaign, type MarketingContext } from './context';
 import { helperSnippet } from './helper-script';
 import { injectBeforeBodyEnd, isCompleteDocument, wireLeadForms } from './html';
+import { verifyPreviewToken } from './preview';
 import { channelFromQuery, cleanReferrer, isBot, normaliseLinkCode, oneLine, visitorHash } from './visitor';
 
 export const MAX_PAGE_BYTES = 400 * 1024;
@@ -23,6 +24,12 @@ export const PAGE_HEADERS: Readonly<Record<string, string>> = {
     'sandbox allow-forms allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Cache-Control': 'no-store',
+};
+
+/** Added to an owner preview (/p/<slug>?preview=<token>): never indexed, never cached. */
+export const PREVIEW_HEADERS: Readonly<Record<string, string>> = {
+  'X-Robots-Tag': 'noindex, nofollow',
   'Cache-Control': 'no-store',
 };
 
@@ -123,11 +130,22 @@ export function createPageService(ctx: MarketingContext): PageService {
       return summary;
     },
 
-    async renderPage(slug, info) {
+    async renderPage(slug, info, opts) {
       if (typeof slug !== 'string' || !SLUG_RE.test(slug)) return null;
       const page = await repos.pages.getBySlug(slug);
-      if (!page || page.status !== 'published') return null;
+      if (!page) return null;
       const query = info.query ?? {};
+      if (opts?.preview && verifyPreviewToken(box, opts.preview, page)) {
+        // The owner's preview: drafts too, nothing counted, and the forms post to the preview lead route.
+        const action = `${leadAction(page.slug)}?preview=${encodeURIComponent(opts.preview)}`;
+        const wired = wireLeadForms(page.html, { action, channel: '', link: '' });
+        return {
+          html: injectBeforeBodyEnd(wired.html, helperSnippet({ action, thanks: query.thanks === '1' })),
+          headers: { ...PAGE_HEADERS, ...PREVIEW_HEADERS },
+          preview: true,
+        };
+      }
+      if (page.status !== 'published') return null;
       // The thank-you view after a submit is the same visitor coming back, not a new view.
       const thanks = query.thanks === '1';
       const channel = channelFromQuery(query);

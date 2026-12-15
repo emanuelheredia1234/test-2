@@ -15,6 +15,7 @@ import type { ModelInfo, ModelRole } from '../../shared/types';
 import { createLogger } from '../util/log';
 import { errorMessage, hostOf, isAbortError, isPlainObject, newId, sleep, truncate } from '../util/misc';
 import type { ProviderPricing } from './pricing';
+import { retryAfterFromHeaders } from './retry-after';
 import {
   LlmError,
   type Citation,
@@ -404,9 +405,12 @@ function toLlmError(err: unknown, signal?: AbortSignal): LlmError {
     const message = `OpenAI${code && !err.message.includes(code) ? ` (${code})` : ''}: ${clean(err.message)}`;
     if (status === 401 || status === 403) return new LlmError('openai', 'auth', message, status);
     if (status === 429) {
-      return new LlmError('openai', BILLING_CODES.has(code) || err.type === 'insufficient_quota' ? 'auth' : 'rate_limit', message, status);
+      if (BILLING_CODES.has(code) || err.type === 'insufficient_quota') return new LlmError('openai', 'auth', message, status);
+      return new LlmError('openai', 'rate_limit', message, status, { retryAfterMs: retryAfterFromHeaders(err.headers) });
     }
-    if (status !== undefined && status >= 500) return new LlmError('openai', 'overloaded', message, status);
+    if (status !== undefined && status >= 500) {
+      return new LlmError('openai', 'overloaded', message, status, { retryAfterMs: retryAfterFromHeaders(err.headers) });
+    }
     if (status !== undefined && status >= 400) {
       const tooLong = code === 'context_length_exceeded' || CONTEXT_RE.test(err.message);
       return new LlmError('openai', tooLong ? 'context_length' : 'invalid_request', message, status);
@@ -621,16 +625,21 @@ export const createOpenAIProvider: ProviderFactory = (apiKey) => {
         }
       }
     } catch (err) {
-      await client()
+      const cancelled = await client()
         .responses.cancel(res.id, { signal: AbortSignal.timeout(15_000), timeout: 15_000 })
-        .catch((e: unknown) => log.warn(`could not cancel deep research ${res.id}: ${clean(errorMessage(e))}`));
-      throw toLlmError(err, req.signal);
+        .catch((e: unknown) => {
+          log.warn(`could not cancel deep research ${res.id}: ${clean(errorMessage(e))}`);
+          return null;
+        });
+      // The run was started and billed even though it produced no report: the brain must count it.
+      throw toLlmError(err, req.signal).withDetails({ billedUsage: toUsage(cancelled?.usage ?? res.usage), billedModel: res.model || req.model });
     }
 
     const { text } = outputText(res.output);
-    if (res.status === 'failed') throw failedError(res);
-    if (res.status === 'cancelled') throw new LlmError('openai', 'unknown', 'OpenAI: the deep research run was cancelled');
-    if (!text) throw new LlmError('openai', 'unknown', `OpenAI: deep research ended (${res.status}) without a report`);
+    const billed = { billedUsage: toUsage(res.usage), billedModel: res.model || req.model };
+    if (res.status === 'failed') throw failedError(res).withDetails(billed);
+    if (res.status === 'cancelled') throw new LlmError('openai', 'unknown', 'OpenAI: the deep research run was cancelled', undefined, billed);
+    if (!text) throw new LlmError('openai', 'unknown', `OpenAI: deep research ended (${res.status}) without a report`, undefined, billed);
     if (res.status === 'incomplete') log.warn(`deep research report is incomplete (${res.incomplete_details?.reason ?? 'unknown reason'})`);
     progress('Deep research finished');
     return { report: text, citations: collectCitations(res.output), usage: toUsage(res.usage), model: res.model || req.model };

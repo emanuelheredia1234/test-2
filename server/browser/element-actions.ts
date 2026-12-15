@@ -61,7 +61,7 @@ export async function clickAction(env: ActEnv, target: ClickTarget): Promise<Out
   }
 }
 
-async function paymentFocused(env: ActEnv): Promise<boolean> {
+export async function paymentFocused(env: ActEnv): Promise<boolean> {
   const info = await evaluateIn(env.tab.page.mainFrame(), focusInfo, null).catch(() => null);
   if (!info) return false;
   if (info.payment) return true;
@@ -75,12 +75,33 @@ async function paymentFocused(env: ActEnv): Promise<boolean> {
   return false;
 }
 
+const bareHost = (url: string): string => {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+
+/** null when the page and the element's frame are both on one of `hosts`, else the refusal. */
+function hostRefusal(env: ActEnv, frameUrl: string, hosts: string[], target: string): string | null {
+  const allowed = hosts.map((h) => h.toLowerCase().replace(/^www\./, '')).filter(Boolean);
+  const pageHost = bareHost(env.tab.page.url());
+  const frameHost = bareHost(frameUrl);
+  if (!allowed.includes(pageHost)) return `Refused: the page is now on ${pageHost || 'no site'}, not ${allowed.join(' / ')}; nothing was typed.`;
+  if (!allowed.includes(frameHost)) {
+    return `Refused: ${target} sits in an embedded frame from ${frameHost || 'an unknown address'}, not ${allowed.join(' / ')}; nothing was typed.`;
+  }
+  return null;
+}
+
 export async function typeAction(env: ActEnv, opts: TypeOptions): Promise<Outcome> {
   const page = env.tab.page;
   const text = String(opts.text ?? '');
   const clear = opts.clear !== false;
   let target = 'the focused element';
   let point: { x: number; y: number } | undefined;
+  if (opts.onlyHosts && opts.index === undefined) return { ok: false, message: 'Refused: this text may only be typed into a field given by its index.' };
   if (opts.index !== undefined) {
     const resolved = await resolveElement(env, opts.index);
     if (typeof resolved === 'string') return { ok: false, message: resolved };
@@ -88,8 +109,14 @@ export async function typeAction(env: ActEnv, opts: TypeOptions): Promise<Outcom
     target = describeElement(ref.element);
     if (ref.element.sensitive === 'payment' && !opts.allowPayment) return { ok: false, message: `${target} ${PAYMENT_REFUSAL}` };
     if (!handle) return { ok: false, message: STALE(opts.index) };
+    const hostsOk = () => (opts.onlyHosts ? hostRefusal(env, ref.frameRef.frame.url(), opts.onlyHosts, target) : null);
+    const refusedBefore = hostsOk();
+    if (refusedBefore) return { ok: false, message: refusedBefore };
     point = (await centreOf(handle)) ?? { x: ref.element.x, y: ref.element.y };
     await handle.click({ timeout: ACTION_TIMEOUT_MS }).catch(() => handle.focus().catch(() => undefined));
+    // Checked again right before typing: the click may have navigated the page or the frame.
+    const refusedAfter = hostsOk();
+    if (refusedAfter) return { ok: false, message: refusedAfter };
     let done = false;
     if (clear) {
       done = await handle

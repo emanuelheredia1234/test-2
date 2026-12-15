@@ -39,6 +39,7 @@ import type {
   ToolCall,
   VideoRequest,
 } from '../server/llm/types';
+import { preferenceOf } from '../server/llm/providers';
 import { ZERO_USAGE } from '../server/llm/types';
 import { NoProviderError } from '../server/util/errors';
 import { createLogger } from '../server/util/log';
@@ -102,6 +103,7 @@ export class FakeBrain implements Brain {
       keyHint: this.providerList.includes(id) ? '1234' : null,
       lastError: null,
       defaults: { agent: `${id}-agent`, fast: `${id}-fast` },
+      preference: preferenceOf(id),
     }));
   }
   async resolve(role: ModelRole): Promise<ModelChoice | null> {

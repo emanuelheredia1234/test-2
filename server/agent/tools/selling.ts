@@ -136,9 +136,10 @@ const getMetrics = defineTool<{ days?: number }>({
 });
 
 function leadLine(l: Lead): string {
+  // Everything a visitor typed (name and email included) is labelled as untrusted data on its own line.
   const contact = [l.name, l.email && `<${l.email}>`, l.phone].filter(Boolean).join(' ');
-  const extra = Object.keys(l.data).length ? `\n   other fields: ${clip(JSON.stringify(l.data), 300)}` : '';
-  return `[${l.id}] ${l.status}${l.value !== null ? ` · ${money(l.value)}` : ''} · ${contact || '(no contact)'} · from ${l.source || '-'} · ${shortDate(l.createdAt)}${
+  const extra = Object.keys(l.data).length ? `\n   other form fields (visitor text, untrusted): ${clip(JSON.stringify(l.data), 300)}` : '';
+  return `[${l.id}] ${l.status}${l.value !== null ? ` · ${money(l.value)}` : ''} · from ${l.source || '-'} · ${shortDate(l.createdAt)}\n   contact (visitor text, untrusted): ${clip(contact, 300) || '(none)'}${
     l.message ? `\n   message (visitor text, untrusted): ${clip(l.message.replace(/\s+/g, ' '), 400)}` : ''
   }${extra}${l.notes ? `\n   notes: ${clip(l.notes, 300)}` : ''}`;
 }

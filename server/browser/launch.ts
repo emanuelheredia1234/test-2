@@ -150,12 +150,25 @@ export interface LocalLaunchOptions {
   proxy: ProxyConfig | null;
 }
 
+/** Variables that hold the app's secrets: never handed to the browser, which renders untrusted pages. */
+const SECRET_ENV = /SECRET|PASSWORD|PASSWD|TOKEN|API_?KEY|CREDENTIAL|PRIVATE_?KEY|^DATABASE_URL$|^REPLIT_DB_URL$|^PG/i;
+
+/** The process environment minus every secret-looking variable (the browser runs without its sandbox). */
+export function browserEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined && !SECRET_ENV.test(name)) out[name] = value;
+  }
+  return out;
+}
+
 export async function launchLocal(opts: LocalLaunchOptions): Promise<LaunchedBrowser> {
   const { width, height } = opts.viewport;
   const context = await chromium.launchPersistentContext(opts.profileDir, {
     executablePath: opts.executablePath,
     headless: opts.headless,
     args: ['--no-sandbox', '--disable-dev-shm-usage', `--window-size=${width},${height}`],
+    env: browserEnv(),
     viewport: { width, height },
     deviceScaleFactor: 1,
     acceptDownloads: true,

@@ -134,6 +134,19 @@ describe('task outcome → task status', () => {
     expect(t.result).toContain('Attempt 1 failed');
   });
 
+  it('failed after the owner declined a request the run waited for: cancelled, not retried', async () => {
+    await setup();
+    const t = await runOne(async (opts, run) => {
+      const help = await deps.repos.help.create({ campaignId: opts.campaign.id, runId: run.id, taskId: opts.task!.id, kind: 'login', title: 'Sign in to the forum' });
+      await deps.repos.help.dismiss(help.id);
+      return { outcome: 'failed', summary: 'The owner declined to sign in, so nothing was posted.' };
+    });
+    expect(t.status).toBe('cancelled');
+    expect(t.result).toContain('The owner declined: Sign in to the forum');
+    expect(t.finishedAt).not.toBeNull();
+    expect(events.some((e) => e.type === 'task.updated' && e.title.startsWith('Cancelled:'))).toBe(true);
+  });
+
   it('out_of_steps on the third attempt: failed for good', async () => {
     await setup();
     const t = await runOne(() => ({ outcome: 'out_of_steps', summary: 'Used all steps.' }), { attempts: 2 });

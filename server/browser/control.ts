@@ -14,6 +14,8 @@ export class ControlGate {
   private waiters = new Set<Waiter>();
   private lastHumanActivity = 0;
 
+  constructor(private readonly idleReleaseMs = HUMAN_IDLE_RELEASE_MS) {}
+
   get control(): BrowserControl {
     return this.current;
   }
@@ -42,7 +44,7 @@ export class ControlGate {
 
   /** True when the owner holds the browser but has neither watched nor touched it for the idle window. */
   shouldRelease(viewers: number, now = Date.now()): boolean {
-    return this.current === 'human' && viewers === 0 && now - this.lastHumanActivity >= HUMAN_IDLE_RELEASE_MS;
+    return this.current === 'human' && viewers === 0 && now - this.lastHumanActivity >= this.idleReleaseMs;
   }
 
   wait(signal?: AbortSignal): Promise<void> {

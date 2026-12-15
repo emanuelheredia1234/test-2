@@ -142,7 +142,8 @@ describe('google adapter: call() request shape', () => {
     ]);
     const config = params.config!;
     expect(config.systemInstruction).toEqual({ parts: [{ text: 'You are a sales agent.' }] });
-    expect(config.maxOutputTokens).toBe(8000);
+    // 8000 for the answer plus thinking room at effort high, capped at the 32K every model accepts.
+    expect(config.maxOutputTokens).toBe(32_768);
     expect(config.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
     expect(config.toolConfig).toEqual({ functionCallingConfig: { mode: 'ANY' } });
     expect(config.abortSignal).toBe(controller.signal);
@@ -170,11 +171,12 @@ describe('google adapter: call() request shape', () => {
     ]);
   });
 
-  it('uses defaults: 4096 output tokens, medium thinking, AUTO tool choice, no empty system', async () => {
+  it('uses defaults: 4096 answer tokens plus thinking room, medium thinking, AUTO tool choice, no empty system', async () => {
     sdk.generateContent.mockResolvedValueOnce(textReply('ok'));
     await createGoogleProvider(KEY).call(baseRequest({ system: '  ', tools }));
     const config = sentParams().config!;
-    expect(config.maxOutputTokens).toBe(4096);
+    // maxOutputTokens caps thinking plus the answer (Gemini thinking docs, "Token limits").
+    expect(config.maxOutputTokens).toBe(4096 + 20_000);
     expect(config.thinkingConfig).toEqual({ thinkingLevel: 'MEDIUM' });
     expect(config.toolConfig).toBeUndefined();
     expect(config.systemInstruction).toBeUndefined();
@@ -228,10 +230,25 @@ describe('google adapter: call() request shape', () => {
     await provider.call(baseRequest({ model: 'models/gemini-2.5-pro', effort: 'low', maxOutputTokens: 30000 }));
     await provider.call(baseRequest({ model: 'gemma-4-31b-it' }));
     await provider.call(baseRequest({ model: 'gemini-nano-banana-3' }));
-    expect(sentParams(0).config!.thinkingConfig).toEqual({ thinkingBudget: 2048 });
+    expect(sentParams(0).config!.thinkingConfig).toEqual({ thinkingBudget: 16384 });
+    expect(sentParams(0).config!.maxOutputTokens).toBe(32_768);
     expect(sentParams(1).config!.thinkingConfig).toEqual({ thinkingBudget: 1024 });
+    expect(sentParams(1).config!.maxOutputTokens).toBe(32_768);
     expect(sentParams(2).config!.thinkingConfig).toBeUndefined();
+    expect(sentParams(2).config!.maxOutputTokens).toBe(4096);
     expect(sentParams(3).config!.thinkingConfig).toBeUndefined();
+  });
+
+  it('leaves room for thinking on top of a small answer budget, for chat calls and video analysis', async () => {
+    sdk.generateContent.mockResolvedValue(textReply('ok'));
+    const provider = createGoogleProvider(KEY);
+    // deep research query planning asks for 1000 answer tokens at the default (medium) effort.
+    await provider.call(baseRequest({ maxOutputTokens: 1000 }));
+    expect(sentParams(0).config!.maxOutputTokens).toBe(21_000);
+    await provider.call(baseRequest({ maxOutputTokens: 3000, effort: 'low' }));
+    expect(sentParams(1).config!.maxOutputTokens).toBe(11_000);
+    await provider.analyzeVideo!({ model: 'gemini-pro-latest', url: 'https://youtu.be/jNQXAC9IVRw', question: 'q' });
+    expect(sentParams(2).config).toMatchObject({ maxOutputTokens: 24_096, thinkingConfig: { thinkingLevel: 'MEDIUM' } });
   });
 
   it('rejects a request without content before calling the API', async () => {
@@ -333,6 +350,16 @@ describe('google adapter: error mapping', () => {
     expect(err.provider).toBe('google');
     expect(err.message).toContain(message.slice(0, 20));
     expect(err.message).not.toContain(KEY);
+  });
+
+  it('passes the retry delay Google asks for on a 429', async () => {
+    const err = await callError(
+      apiError(429, 'Quota exceeded for metric: input_token_count, limit: 1000000', {
+        status: 'RESOURCE_EXHAUSTED',
+        details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '41s' }],
+      }),
+    );
+    expect(err).toMatchObject({ kind: 'rate_limit', retryAfterMs: 41_000 });
   });
 
   it('treats an invalid API key (HTTP 400) as auth', async () => {
@@ -658,6 +685,26 @@ describe('google adapter: deepResearch', () => {
     expect(err.message).toContain('2 minutes');
     expect(sdk.cancel).toHaveBeenCalledWith('int_4', null, expect.anything());
     expect(notes.some((n) => n.startsWith('Still researching'))).toBe(true);
+  });
+
+  it('reports the usage of a run it gives up on, so the brain can charge it', async () => {
+    sdk.create.mockResolvedValueOnce({ id: 'int_8', status: 'in_progress' });
+    sdk.get.mockResolvedValue({ ...running('int_8'), usage: { total_input_tokens: 90_000, total_output_tokens: 4_000 } });
+    sdk.cancel.mockResolvedValueOnce({ id: 'int_8', status: 'cancelled', usage: { total_input_tokens: 100_000, total_output_tokens: 5_000, total_thought_tokens: 1_000 } });
+    const promise = createGoogleProvider(KEY).deepResearch!({ model: 'gemini-pro-latest', question: 'q', maxMinutes: 1 }).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    const err = (await promise) as LlmError;
+    expect(err).toBeInstanceOf(LlmError);
+    expect(err.billedModel).toBe('deep-research-preview-04-2026');
+    expect(err.billedUsage).toEqual({ inputTokens: 100_000, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 6_000, costUsd: 0 });
+
+    // A failed run without reported usage still says it was billed (zero tokens: the brain charges the flat price).
+    sdk.create.mockResolvedValueOnce({ id: 'int_9', status: 'in_progress' });
+    sdk.get.mockReset();
+    sdk.get.mockResolvedValueOnce({ id: 'int_9', status: 'failed', errors: [{ code: 'internal', message: 'agent crashed' }] });
+    const failed = createGoogleProvider(KEY).deepResearch!({ model: 'x', question: 'q' }).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(((await failed) as LlmError).billedUsage).toEqual({ inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, costUsd: 0 });
   });
 
   it('cancels the run and reports aborted when the caller aborts', async () => {

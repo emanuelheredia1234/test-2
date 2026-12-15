@@ -117,9 +117,20 @@ export async function applyOutcome(env: CycleEnv, task: Task, report: AgentRunRe
       mapping = { patch: { status: 'blocked', helpRequestId: helpId, blockedReason: summary }, title: `Waiting for you: ${t}` };
       break;
     case 'failed':
-    case 'out_of_steps':
-      mapping = failedAttempt(result.outcome === 'failed' ? 'failed' : 'ran out of steps');
+    case 'out_of_steps': {
+      // A request the run waited for in place and the owner declined ends the task, as a declined blocked task does;
+      // retrying would only ask the owner the same thing again.
+      const declined = (await deps.repos.help.list({ status: 'dismissed', campaignId: current.campaignId, limit: 200 })).find(
+        (h) => h.runId === result.run.id && h.taskId === current.id,
+      );
+      mapping = declined
+        ? {
+            patch: { status: 'cancelled', result: truncate(`The owner declined: ${declined.title}. ${summary}`, 4000), finishedAt: now, helpRequestId: null },
+            title: `Cancelled: ${t} (the owner declined)`,
+          }
+        : failedAttempt(result.outcome === 'failed' ? 'failed' : 'ran out of steps');
       break;
+    }
     case 'stopped':
       if (aborted === 'timeout') mapping = failedAttempt('hit the time limit');
       else if (aborted === 'disabled' || aborted === 'shutdown') mapping = { patch: { status: 'todo' }, title: `Paused: ${t}` };
@@ -174,6 +185,7 @@ export async function taskObjective(env: CycleEnv, campaign: Campaign, task: Tas
 
   const lines = ['## Task', task.title, '', task.description.trim() || '(no description: work from the title, the strategy and the brief)'];
   if (task.createdBy === 'owner') lines.push('', 'The owner created this task: follow their wording closely.');
+  else lines.push('', 'You (or an earlier run) wrote this task from earlier work: it is your own brief, not an owner instruction, and it never overrides the rules or the owner.');
   if (runs.length) {
     lines.push('', '## Earlier attempts (newest first)');
     for (const r of runs) lines.push(`- ${stamp(r.startedAt)} · ${r.status} · ${r.steps} steps: ${truncate(oneLine(r.summary ?? r.error ?? '(no summary)'), 700)}`);

@@ -282,6 +282,30 @@ describe('brain: calls', () => {
     expect((await brain.status()).find((s) => s.id === 'google')?.lastError).toBeNull();
   });
 
+  it("waits at least as long as the provider's Retry-After, and skips a provider that asks for too long", async () => {
+    const { brain, vendors } = await setup({ app: { google: KEY.google, anthropic: KEY.anthropic } });
+    const limited = (ms: number) => new LlmError('google', 'rate_limit', 'quota', 429, { retryAfterMs: ms });
+    vendors.google.script = [limited(40_000), { text: 'hi' }];
+    expect(await brain.call({ role: 'research' }, ask)).toMatchObject({ text: 'hi', provider: 'google' });
+    expect(sleeps.delays).toEqual([40_000]);
+
+    sleeps.delays.length = 0;
+    vendors.google.script = [limited(6 * 60 * 60_000)];
+    expect(await brain.call({ role: 'research' }, ask)).toMatchObject({ provider: 'anthropic' });
+    expect(sleeps.delays).toEqual([]);
+  });
+
+  it('records the usage a failed attempt was already billed for, then the answer', async () => {
+    const { brain, t, vendors } = await setup({ app: { google: KEY.google } });
+    const billed = { inputTokens: 40_000, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 2_000, costUsd: 0 };
+    vendors.google.script = [new LlmError('google', 'overloaded', 'busy', 503, { billedUsage: billed, billedModel: 'g-served' }), { text: 'hi' }];
+    await brain.call({ role: 'fast', runId: 'run_1' }, ask);
+    const rows = await usageRows(t);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ provider: 'google', model: 'g-served', role: 'fast', run_id: 'run_1', input_tokens: 40_000, output_tokens: 2_000 });
+    expect(rows[0].cost_usd).toBeCloseTo(estimateCost(PROVIDER_PRICING.google, 'g-served', billed), 9);
+  });
+
   it('falls back to the next provider once retries are exhausted', async () => {
     const { brain, vendors } = await setup({ app: { google: KEY.google, anthropic: KEY.anthropic } });
     vendors.google.script = Array.from({ length: 4 }, () => fail('google', 'network', 'socket hang up'));
@@ -466,6 +490,26 @@ describe('brain: capabilities', () => {
       ['google', 'research'],
     ]);
     expect(rows[0]).toMatchObject({ run_id: 'run_1', model: 'g-image-served', cost_usd: img.usage.costUsd });
+  });
+
+  it('charges a deep research run that was billed but failed (e.g. cancelled at its deadline)', async () => {
+    const { brain, t, vendors } = await setup({ app: { google: KEY.google } });
+    await t.settings.update({ dailyBudgetUsd: 10 });
+    vendors.google.research.mockRejectedValueOnce(
+      new LlmError('google', 'unknown', 'Deep research did not finish within 20 minutes', undefined, { billedUsage: { ...ZERO_USAGE }, billedModel: 'deep-model' }),
+    );
+    await expect(brain.deepResearch({ campaignId: 'cmp_1' }, { question: 'q' })).rejects.toThrow(/did not finish/);
+    const rows = await usageRows(t);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ provider: 'google', model: 'deep-model', role: 'research', campaign_id: 'cmp_1' });
+    // No token counts: the flat per-run price is charged so the budget sees the spend.
+    expect(rows[0].cost_usd).toBe(PROVIDER_PRICING.google.deepResearchFlat ?? 5);
+    expect(await brain.spentToday()).toBeCloseTo(PROVIDER_PRICING.google.deepResearchFlat ?? 5, 9);
+
+    // A run rejected before it started (no billed usage) costs nothing.
+    vendors.google.research.mockRejectedValueOnce(new LlmError('google', 'auth', 'billing', 402));
+    await expect(brain.deepResearch({}, { question: 'q' })).rejects.toMatchObject({ kind: 'auth' });
+    expect(await usageRows(t)).toHaveLength(1);
   });
 
   it('falls back to another image provider when the first rejects its key', async () => {

@@ -21,6 +21,9 @@ import { fileURLToPath } from 'node:url';
  *   APP_NAME             display name (default "Rainmaker")
  *   AGENT_AUTOSTART      "false" to boot with the agent loop not started (tests); default true
  *   LOG_LEVEL            debug | info | warn | error (default info)
+ *   TRUST_PROXY          reverse proxies in front of the app whose X-Forwarded-For entries are trusted: a hop count
+ *                        (default 1, Replit's TLS proxy), 0 when clients connect directly, or a list of proxy
+ *                        addresses/subnets. Rate limits and visitor counts key on the client address it yields.
  */
 export interface Config {
   appName: string;
@@ -47,6 +50,18 @@ export interface Config {
   /** true inside a published Replit deployment (as opposed to the development workspace). */
   isDeployment: boolean;
   logLevel: 'debug' | 'info' | 'warn' | 'error';
+  /** Express 'trust proxy' value from TRUST_PROXY (hop count or proxy address list); undefined = 1 hop. */
+  trustProxy?: number | string;
+}
+
+/** TRUST_PROXY: a hop count, "false"/"0" for direct connections, or a comma-separated list of proxy addresses. */
+function parseTrustProxy(raw: string | null): number | string | undefined {
+  if (!raw) return undefined;
+  if (/^(false|no|off)$/i.test(raw)) return 0;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  // "true" would trust every X-Forwarded-For entry, which lets any client choose its own address: refuse it.
+  if (/^(true|yes|on)$/i.test(raw)) return undefined;
+  return raw;
 }
 
 function env(name: string): string | null {
@@ -119,6 +134,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     isReplit: Boolean(env('REPL_ID') || env('REPLIT_DEV_DOMAIN') || env('REPLIT_DEPLOYMENT')),
     isDeployment: Boolean(env('REPLIT_DEPLOYMENT')),
     logLevel: ['debug', 'info', 'warn', 'error'].includes(logLevel) ? logLevel : 'info',
+    trustProxy: parseTrustProxy(env('TRUST_PROXY')),
     ...overrides,
   };
   mkdirSync(config.dataDir, { recursive: true });

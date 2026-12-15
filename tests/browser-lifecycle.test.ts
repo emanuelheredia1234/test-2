@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ControlGate, HUMAN_IDLE_RELEASE_MS } from '../server/browser/control';
 import { createBrowserController } from '../server/browser/controller';
-import { findChromium, proxyFromEnv, redactEndpoint, redactUrls } from '../server/browser/launch';
+import { browserEnv, findChromium, proxyFromEnv, redactEndpoint, redactUrls } from '../server/browser/launch';
 import { formatElement } from '../server/browser/observe';
 import { createTestBase } from './helpers';
 import { jpegSize, startFixtureServers, until, type FixtureServers } from './fixtures/browser/server';
@@ -108,6 +108,24 @@ describe('cloud browser helpers', () => {
       bypass: '.corp.example,10.0.0.0/8,[::1],localhost,127.0.0.1',
     });
     expect(proxyFromEnv({ https_proxy: 'proxy:8080' })?.server).toBe('http://proxy:8080');
+  });
+
+  it('keeps the app secrets out of the browser process environment', () => {
+    const env = browserEnv({
+      PATH: '/usr/bin',
+      HOME: '/home/app',
+      DISPLAY: ':0',
+      HTTPS_PROXY: 'http://proxy:3128',
+      APP_SECRET: 'a',
+      ADMIN_PASSWORD: 'b',
+      DATABASE_URL: 'postgres://u:p@db/x',
+      PGPASSWORD: 'c',
+      ANTHROPIC_API_KEY: 'd',
+      OPENAI_API_KEY: 'e',
+      GEMINI_API_KEY: 'f',
+      GITHUB_TOKEN: 'g',
+    });
+    expect(env).toEqual({ PATH: '/usr/bin', HOME: '/home/app', DISPLAY: ':0', HTTPS_PROXY: 'http://proxy:3128' });
   });
 
   it('finds Chromium and explains a bad CHROMIUM_PATH', () => {

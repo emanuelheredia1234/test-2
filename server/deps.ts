@@ -51,10 +51,20 @@ export interface MarketingService {
   /**
    * Render a published page for a visitor: counts the view and injects the lead-form + tracking helper.
    * Returns null when the page does not exist or is not published.
+   * With a valid `preview` token (server/marketing/preview.ts) for this page it renders the owner's preview instead:
+   * drafts too, no view counted, noindex headers, lead forms posting to the preview lead route. Invalid tokens are ignored.
    */
-  renderPage(slug: string, info: RequestInfo): Promise<{ html: string; headers: Record<string, string> } | null>;
-  /** Store a lead submitted from a landing page (honeypot + rate limit applied). Emits 'lead.created'. */
-  submitLead(slug: string, fields: Record<string, unknown>, info: RequestInfo): Promise<Lead | null>;
+  renderPage(
+    slug: string,
+    info: RequestInfo,
+    opts?: { preview?: string },
+  ): Promise<{ html: string; headers: Record<string, string>; preview?: boolean } | null>;
+  /**
+   * Store a lead submitted from a landing page (honeypot + rate limit applied). Emits 'lead.created'.
+   * With a valid `preview` token the submission is only validated: nothing is stored, counted, emitted or sent, and
+   * a placeholder lead with id '' is returned.
+   */
+  submitLead(slug: string, fields: Record<string, unknown>, info: RequestInfo, opts?: { preview?: string }): Promise<Lead | null>;
   createLink(input: { campaignId: string; targetUrl: string; label?: string; channel?: string }): Promise<TrackedLink>;
   /** Count a click and return the destination URL (with UTM parameters), or null for an unknown code. */
   resolveLink(code: string, info: RequestInfo): Promise<string | null>;

@@ -3,7 +3,7 @@ import type { AppSettings, Campaign, Memory, ProductBrief, RunKind } from '../sh
 import { DEFAULT_SETTINGS } from '../server/settings';
 import { stableBlocks, redactArgs, volatileText, deriveNote } from '../server/agent/context';
 import { checkGuard, classifyClick } from '../server/agent/guard';
-import { runLoop } from '../server/agent/loop';
+import { playbookDigest, runLoop } from '../server/agent/loop';
 import { buildSystemPrompt } from '../server/agent/prompts';
 import { findLoginFields, generatePassword } from '../server/agent/tools/accounts';
 import { isApproval } from '../server/agent/tools/human';
@@ -273,6 +273,38 @@ describe('guard', () => {
     expect(checkGuard({ tool: 'save_landing_page', args: { publish: true }, snapshot: null, autonomy: 'supervised', state: state(), step: 1 })?.ok).toBe(false);
     expect(checkGuard({ tool: 'save_landing_page', args: { publish: false }, snapshot: null, autonomy: 'supervised', state: state(), step: 1 })).toBeNull();
   });
+
+  it('gates keyboard submits in supervised mode, except in search fields and text areas', () => {
+    const s = snap([
+      el(1, 'Message', { tag: 'input', role: 'textbox', attrs: { type: 'text' } }),
+      el(2, 'Search the forum', { tag: 'input', role: 'textbox', attrs: { type: 'text' } }),
+      el(3, 'New post', { tag: 'textarea', role: 'textbox' }),
+      el(4, 'Query', { tag: 'input', role: 'searchbox', attrs: { type: 'search' } }),
+    ]);
+    const check = (tool: string, args: Record<string, unknown>, autonomy: AppSettings['autonomy'] = 'supervised', flags: Record<string, unknown> = {}) =>
+      checkGuard({ tool, args, snapshot: s, autonomy, state: state(flags), step: 3 });
+    expect(check('type', { index: 1, text: 'hi', enter: true })?.text).toContain('pressing Enter here can submit a form');
+    expect(check('type', { index: 1, text: 'hi' })).toBeNull();
+    expect(check('type', { index: 2, text: 'invoices', enter: true })).toBeNull();
+    expect(check('type', { index: 3, text: 'hi', enter: true })).toBeNull();
+    expect(check('type', { index: 4, text: 'hi', enter: true })).toBeNull();
+    expect(check('press', { keys: 'Enter' })?.ok).toBe(false);
+    expect(check('press', { keys: 'Control+Enter' })?.ok).toBe(false);
+    expect(check('press', { keys: 'Tab' })).toBeNull();
+    expect(check('press', { keys: 'Enter' }, 'supervised', { approvedAtStep: 2 })).toBeNull();
+    expect(check('type', { index: 1, text: 'hi', enter: true }, 'balanced')).toBeNull();
+    expect(check('press', { keys: 'Enter' }, 'full')).toBeNull();
+  });
+
+  it('gates public files in supervised mode until the owner approves', () => {
+    const check = (args: Record<string, unknown>, autonomy: AppSettings['autonomy'] = 'supervised', flags: Record<string, unknown> = {}) =>
+      checkGuard({ tool: 'save_file', args: { name: 'a.md', content: 'x', ...args }, snapshot: null, autonomy, state: state(flags), step: 3 });
+    expect(check({ public: true })?.text).toContain('public=true gives the file a URL anyone can open');
+    expect(check({ public: false })).toBeNull();
+    expect(check({})).toBeNull();
+    expect(check({ public: true }, 'supervised', { approvedAtStep: 1 })).toBeNull();
+    expect(check({ public: true }, 'balanced')).toBeNull();
+  });
 });
 
 describe('context helpers', () => {
@@ -390,5 +422,23 @@ describe('approvals carried over from an earlier attempt', () => {
     expect(deps.browser.actions.filter((a) => a.action === 'click')).toHaveLength(1);
     const first = deps.brain.calls[0]!.req.parts[0];
     expect(first?.type === 'text' && first.text).toContain('The owner already approved for this task');
+  });
+});
+
+describe('playbook digest', () => {
+  const mem = (i: number, campaignId: string | null): Memory => memoryFixture({ id: `m${i}`, campaignId, kind: 'lesson', title: `t${i}` });
+
+  it('keeps room for the campaign\'s own lessons when many global ones rank higher', () => {
+    const pool = [...Array.from({ length: 20 }, (_, i) => mem(i, null)), ...Array.from({ length: 8 }, (_, i) => mem(100 + i, 'c1'))];
+    const digest = playbookDigest(pool);
+    expect(digest).toHaveLength(12);
+    expect(digest.map((m) => m.id)).toEqual([...Array.from({ length: 6 }, (_, i) => `m${i}`), ...Array.from({ length: 6 }, (_, i) => `m${100 + i}`)]);
+  });
+
+  it('fills the digest by rank when there are few of either', () => {
+    const pool = [mem(1, 'c1'), mem(2, null), mem(3, null)];
+    expect(playbookDigest(pool).map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
+    const globals = Array.from({ length: 15 }, (_, i) => mem(i, null));
+    expect(playbookDigest(globals).map((m) => m.id)).toEqual(globals.slice(0, 12).map((m) => m.id));
   });
 });

@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import mammoth from 'mammoth';
 import { extractText, getDocumentProxy, getMeta } from 'unpdf';
 import { extractHtml, type PageLink } from './html';
@@ -43,6 +44,12 @@ export class ExtractError extends Error {
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const PDF_BATCH_PAGES = 10;
+/**
+ * Work caps for one PDF: pages read and wall-clock time. A text-less PDF never reaches maxChars, and a file of a few
+ * MB can hold tens of thousands of (empty) pages, so without these one document can keep the server busy for minutes.
+ */
+export const MAX_PDF_PAGES = 300;
+const PDF_DEADLINE_MS = 20_000;
 /** A .docx is a zip; refuse archives that would inflate beyond this (zip bombs). */
 const MAX_DOCX_INFLATED_BYTES = 200 * 1024 * 1024;
 
@@ -73,8 +80,12 @@ export function extensionOf(nameOrPath: string): string {
   return dot > 0 ? last.slice(dot + 1).toLowerCase() : '';
 }
 
-/** Sum of the uncompressed sizes declared in a zip's central directory; null when it cannot be read. */
-function zipInflatedSize(data: Uint8Array): number | null {
+/**
+ * Total uncompressed size of a zip, measured by actually inflating every entry (never trusting the sizes the archive
+ * declares, which a zip bomb fakes). Each entry may inflate to at most its declared size, and the declared sizes
+ * together to at most `limit`. Returns null when the archive cannot be read, Infinity when it is over a limit or lies.
+ */
+function zipInflatedSize(data: Uint8Array, limit: number): number | null {
   const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
   const searchFrom = Math.max(0, buf.length - 22 - 65_535);
   let eocd = -1;
@@ -87,13 +98,41 @@ function zipInflatedSize(data: Uint8Array): number | null {
   if (eocd < 0) return null;
   const entries = buf.readUInt16LE(eocd + 10);
   let offset = buf.readUInt32LE(eocd + 16);
-  let total = 0;
+  const found: { method: number; compressed: number; size: number; local: number }[] = [];
+  let declared = 0;
   for (let i = 0; i < entries; i++) {
     if (offset + 46 > buf.length || buf.readUInt32LE(offset) !== 0x02014b50) return null;
+    const method = buf.readUInt16LE(offset + 10);
+    const compressed = buf.readUInt32LE(offset + 20);
     const size = buf.readUInt32LE(offset + 24);
-    if (size === 0xffffffff) return Number.POSITIVE_INFINITY; // zip64: far beyond any sane document
-    total += size;
+    if (size === 0xffffffff || compressed === 0xffffffff) return Number.POSITIVE_INFINITY; // zip64: far beyond any sane document
+    declared += size;
+    if (declared > limit) return Number.POSITIVE_INFINITY;
+    found.push({ method, compressed, size, local: buf.readUInt32LE(offset + 42) });
     offset += 46 + buf.readUInt16LE(offset + 28) + buf.readUInt16LE(offset + 30) + buf.readUInt16LE(offset + 32);
+  }
+  let total = 0;
+  for (const e of found) {
+    // The parser reads each entry's bytes from its local header, with the compressed size from the central directory.
+    if (e.local + 30 > buf.length || buf.readUInt32LE(e.local) !== 0x04034b50) return null;
+    const start = e.local + 30 + buf.readUInt16LE(e.local + 26) + buf.readUInt16LE(e.local + 28);
+    if (start + e.compressed > buf.length) return null;
+    const body = buf.subarray(start, start + e.compressed);
+    let real: number;
+    if (e.method === 0) {
+      real = body.length;
+    } else if (e.method === 8) {
+      try {
+        real = zlib.inflateRawSync(body, { maxOutputLength: Math.max(1, e.size) }).length;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') return Number.POSITIVE_INFINITY;
+        return null;
+      }
+    } else {
+      return null; // only stored and deflated entries occur in Word documents
+    }
+    if (real > e.size) return Number.POSITIVE_INFINITY;
+    total += real;
   }
   return total;
 }
@@ -120,8 +159,12 @@ export async function extractPdf(data: Uint8Array, maxChars: number): Promise<{ 
     const title = pdfTitle((await getMeta(pdf).catch(() => null))?.info.Title);
     const parts: string[] = [];
     let chars = 0;
-    for (let start = 1; start <= total && chars <= maxChars; start += PDF_BATCH_PAGES) {
-      const pages = Array.from({ length: Math.min(PDF_BATCH_PAGES, total - start + 1) }, (_, i) => start + i);
+    const last = Math.min(total, MAX_PDF_PAGES);
+    const deadline = Date.now() + PDF_DEADLINE_MS;
+    let read = 0;
+    for (let start = 1; start <= last && chars <= maxChars && Date.now() < deadline; start += PDF_BATCH_PAGES) {
+      const pages = Array.from({ length: Math.min(PDF_BATCH_PAGES, last - start + 1) }, (_, i) => start + i);
+      read = start + pages.length - 1;
       const { text } = await extractText(pdf, { pages });
       for (const page of text) {
         const clean = cleanText(page);
@@ -131,7 +174,7 @@ export async function extractPdf(data: Uint8Array, maxChars: number): Promise<{ 
       }
     }
     const all = parts.join('\n\n');
-    return { title, text: clip(all, maxChars), pages: total, truncated: all.length > maxChars };
+    return { title, text: clip(all, maxChars), pages: total, truncated: all.length > maxChars || (read < total && chars <= maxChars) };
   } finally {
     await pdf.loadingTask.destroy().catch(() => undefined);
   }
@@ -139,7 +182,7 @@ export async function extractPdf(data: Uint8Array, maxChars: number): Promise<{ 
 
 /** Raw text of a Word (.docx) document. */
 export async function extractDocx(data: Uint8Array, maxChars: number): Promise<{ text: string; truncated: boolean }> {
-  const inflated = zipInflatedSize(data);
+  const inflated = zipInflatedSize(data, MAX_DOCX_INFLATED_BYTES);
   if (inflated === null) throw new ExtractError('The Word document could not be read (it is not a valid .docx file)');
   if (inflated > MAX_DOCX_INFLATED_BYTES) throw new ExtractError('The Word document is too large to read');
   let raw: string;
