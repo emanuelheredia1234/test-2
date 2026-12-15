@@ -1,0 +1,307 @@
+@import "tailwindcss";
+
+/* The theme is resolved to an explicit data-theme on <html> (system preference or the manual toggle). */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* ── design tokens: warm neutrals, one calm teal accent, status colours that always ship with an icon + label.
+   Every text/background pair below is ≥ 4.5:1 (WCAG AA); --rm-field borders are ≥ 3:1 against surfaces. */
+:root {
+  color-scheme: light;
+  --rm-canvas: #f5f3ef;
+  --rm-surface: #ffffff;
+  --rm-surface-2: #efece6;
+  --rm-surface-3: #e6e2da;
+  --rm-line: #e2ddd4;
+  --rm-line-strong: #c9c1b4;
+  --rm-field: #8a8276;
+  --rm-ink: #1c1a17;
+  --rm-ink-2: #514c45;
+  --rm-ink-3: #6b655c;
+  --rm-accent: #0c6b66;
+  --rm-accent-strong: #08534f;
+  --rm-accent-ink: #ffffff;
+  --rm-accent-soft: #ddefec;
+  --rm-accent-track: #cfe7e3;
+  --rm-good: #17773a;
+  --rm-good-soft: #e2f2e7;
+  --rm-warn: #8f5400;
+  --rm-warn-soft: #fbefd6;
+  --rm-warn-fill: #e09a00;
+  --rm-bad: #bf2f2f;
+  --rm-bad-soft: #fbe7e5;
+  --rm-info: #2556b0;
+  --rm-info-soft: #e6edfa;
+  --rm-focus: #0c6b66;
+  --rm-scrim: rgb(28 26 23 / 0.45);
+  --rm-shadow: 0 1px 2px rgb(28 26 23 / 0.06), 0 4px 16px rgb(28 26 23 / 0.06);
+  --rm-shadow-pop: 0 8px 32px rgb(28 26 23 / 0.18);
+  /* charts (validated with the dataviz palette validator on #ffffff; light series 2-4 sit below 3:1,
+     so charts using them must carry direct labels or a table view) */
+  --rm-chart-grid: #ebe7e0;
+  --rm-chart-axis: #c9c1b4;
+  --rm-series-1: #257de0;
+  --rm-series-2: #f47230;
+  --rm-series-3: #00b894;
+  --rm-series-4: #f2a600;
+  --rm-deemph: #b9b2a7;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --rm-canvas: #121110;
+  --rm-surface: #1b1a18;
+  --rm-surface-2: #252320;
+  --rm-surface-3: #2f2c28;
+  --rm-line: #2f2c28;
+  --rm-line-strong: #47423b;
+  --rm-field: #7a7369;
+  --rm-ink: #f2eee8;
+  --rm-ink-2: #c0b9ae;
+  --rm-ink-3: #9f988d;
+  --rm-accent: #52c7ba;
+  --rm-accent-strong: #7ad8cd;
+  --rm-accent-ink: #06231f;
+  --rm-accent-soft: #173431;
+  --rm-accent-track: #1f4440;
+  --rm-good: #62cf7e;
+  --rm-good-soft: #183323;
+  --rm-warn: #f0b44a;
+  --rm-warn-soft: #3a2c12;
+  --rm-warn-fill: #f0b44a;
+  --rm-bad: #ff8077;
+  --rm-bad-soft: #3d1d1b;
+  --rm-info: #86adff;
+  --rm-info-soft: #1b2a45;
+  --rm-focus: #7ad8cd;
+  --rm-scrim: rgb(0 0 0 / 0.6);
+  --rm-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  --rm-shadow-pop: 0 8px 32px rgb(0 0 0 / 0.55);
+  --rm-chart-grid: #2a2825;
+  --rm-chart-axis: #47423b;
+  --rm-series-1: #338ced;
+  --rm-series-2: #e76624;
+  --rm-series-3: #00a888;
+  --rm-series-4: #d28e05;
+  --rm-deemph: #5c574f;
+}
+
+@theme inline {
+  --color-canvas: var(--rm-canvas);
+  --color-surface: var(--rm-surface);
+  --color-surface-2: var(--rm-surface-2);
+  --color-surface-3: var(--rm-surface-3);
+  --color-line: var(--rm-line);
+  --color-line-strong: var(--rm-line-strong);
+  --color-field: var(--rm-field);
+  --color-ink: var(--rm-ink);
+  --color-ink-2: var(--rm-ink-2);
+  --color-ink-3: var(--rm-ink-3);
+  --color-accent: var(--rm-accent);
+  --color-accent-strong: var(--rm-accent-strong);
+  --color-accent-ink: var(--rm-accent-ink);
+  --color-accent-soft: var(--rm-accent-soft);
+  --color-accent-track: var(--rm-accent-track);
+  --color-good: var(--rm-good);
+  --color-good-soft: var(--rm-good-soft);
+  --color-warn: var(--rm-warn);
+  --color-warn-soft: var(--rm-warn-soft);
+  --color-warn-fill: var(--rm-warn-fill);
+  --color-bad: var(--rm-bad);
+  --color-bad-soft: var(--rm-bad-soft);
+  --color-info: var(--rm-info);
+  --color-info-soft: var(--rm-info-soft);
+  --color-chart-grid: var(--rm-chart-grid);
+  --color-chart-axis: var(--rm-chart-axis);
+  --color-series-1: var(--rm-series-1);
+  --color-series-2: var(--rm-series-2);
+  --color-series-3: var(--rm-series-3);
+  --color-series-4: var(--rm-series-4);
+  --color-deemph: var(--rm-deemph);
+  --shadow-card: var(--rm-shadow);
+  --shadow-pop: var(--rm-shadow-pop);
+}
+
+@theme {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --radius-card: 1rem;
+  --radius-control: 0.75rem;
+  --animate-breathe: rm-breathe 2.4s ease-in-out infinite;
+  --animate-rise: rm-rise 180ms ease-out;
+  --animate-fade: rm-fade 160ms ease-out;
+}
+
+@keyframes rm-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+@keyframes rm-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes rm-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes rm-ripple {
+  from { opacity: 0.9; transform: translate(-50%, -50%) scale(0.4); }
+  to { opacity: 0; transform: translate(-50%, -50%) scale(1.6); }
+}
+
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@utility pl-safe {
+  padding-left: env(safe-area-inset-left);
+}
+@utility pr-safe {
+  padding-right: env(safe-area-inset-right);
+}
+@utility tap {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+@layer base {
+  html {
+    background: var(--rm-canvas);
+    color: var(--rm-ink);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    min-height: 100dvh;
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.5;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--rm-focus);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--rm-accent-soft);
+    color: var(--rm-ink);
+  }
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  input,
+  textarea,
+  select {
+    font-size: 1rem; /* 16px keeps iOS from zooming into focused fields */
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Agent-written markdown (already sanitised with DOMPurify). */
+.md {
+  overflow-wrap: anywhere;
+}
+.md > * + * {
+  margin-top: 0.6em;
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4 {
+  font-weight: 650;
+  line-height: 1.3;
+  margin-top: 1em;
+}
+.md h1 { font-size: 1.2em; }
+.md h2 { font-size: 1.1em; }
+.md h3,
+.md h4 { font-size: 1em; }
+.md ul,
+.md ol {
+  padding-left: 1.3em;
+}
+.md ul { list-style: disc; }
+.md ol { list-style: decimal; }
+.md li + li { margin-top: 0.2em; }
+.md a {
+  color: var(--rm-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--rm-surface-2);
+  border-radius: 0.35rem;
+  padding: 0.1em 0.35em;
+}
+.md pre {
+  background: var(--rm-surface-2);
+  border-radius: 0.6rem;
+  padding: 0.75em 0.9em;
+  overflow-x: auto;
+  font-size: 0.875em;
+}
+.md pre code {
+  background: none;
+  padding: 0;
+}
+.md blockquote {
+  border-left: 3px solid var(--rm-line-strong);
+  padding-left: 0.8em;
+  color: var(--rm-ink-2);
+}
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--rm-line);
+}
+.md table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+.md th,
+.md td {
+  border: 1px solid var(--rm-line);
+  padding: 0.3em 0.6em;
+  text-align: left;
+}
+.md input[type="checkbox"] {
+  margin-right: 0.4em;
+}
+
+/* Click ripple used by the live view to confirm where a tap landed. */
+.rm-ripple {
+  position: absolute;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  border: 2px solid var(--rm-accent);
+  pointer-events: none;
+  animation: rm-ripple 600ms ease-out forwards;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
