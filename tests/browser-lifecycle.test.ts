@@ -10,7 +10,7 @@ import { formatElement } from '../server/browser/observe';
 import { createTestBase } from './helpers';
 import { jpegSize, startFixtureServers, until, type FixtureServers } from './fixtures/browser/server';
 
-const CHROMIUM = '/opt/pw-browsers/chromium';
+const CHROMIUM = process.env.TEST_CHROMIUM_PATH ?? '/opt/pw-browsers/chromium';
 
 let srv: FixtureServers;
 

@@ -7,7 +7,7 @@ import type { BrowserController, PageElement, PageSnapshot } from '../server/bro
 import { createTestBase, type TestBase } from './helpers';
 import { jpegSize, startFixtureServers, until, type FixtureServers } from './fixtures/browser/server';
 
-const CHROMIUM = '/opt/pw-browsers/chromium';
+const CHROMIUM = process.env.TEST_CHROMIUM_PATH ?? '/opt/pw-browsers/chromium';
 
 let t: TestBase;
 let srv: FixtureServers;

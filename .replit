@@ -1,9 +1,9 @@
 # Rainmaker on Replit. See replit.md for what the app needs and README.md for how to use it.
-modules = ["nodejs-22", "postgresql-16"]
+modules = ["nodejs-22", "web", "postgresql-16"]
 run = "npm run replit"
 
 [nix]
-channel = "stable-25_05"
+channel = "stable-24_11"
 packages = ["chromium"]
 
 [deployment]

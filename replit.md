@@ -26,7 +26,8 @@ WebSocket live view and the built dashboard on a single port.
    every redeploy.
 2. **Chromium.** The system package `chromium` from Nix (use the newest stable Nix channel available, so that the
    browser is as recent as possible). The server finds `chromium` on `PATH`; `CHROMIUM_PATH` overrides the lookup.
-   Do not run `playwright install`.
+   Do not run `playwright install`. The browser code is tested against Chromium 131 and Chromium 158, so any
+   Chromium from the `stable-24_11` channel or newer is fine.
 3. **Secrets.**
    - `APP_SECRET`: a long random string. It encrypts the stored API keys, account passwords and browser logins, so it
      must stay the same for the life of the app.
@@ -46,9 +47,9 @@ the server is up.
 
 If the Chromium check fails:
 - "No Chromium browser was found": add the `chromium` Nix package, or set `CHROMIUM_PATH` to the executable.
-- Chromium starts but the check reports protocol errors: the Nix Chromium is much older than the browser this
-  version of `playwright-core` was built for. Move to a newer Nix channel; if none is available, install the
-  `playwright-core` release that matches the installed browser (`chromium --version` shows it).
+- Chromium starts but the check reports protocol errors: the Nix Chromium is older than version 131. Move to a
+  newer Nix channel; if none is available, install the `playwright-core` release that matches the installed
+  browser (`chromium --version` shows it).
 - As a last resort the owner can point the app at a hosted browser instead: the `BROWSER_CDP_URL` secret, or
   Settings, Browser in the dashboard.
 

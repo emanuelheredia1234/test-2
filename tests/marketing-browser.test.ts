@@ -15,7 +15,7 @@ import { createTestBase, type TestBase } from './helpers';
  * (a minimal stand-in for server/http), so this checks that forms still post, the redirect lands on the thank-you
  * view and the injected helper behaves.
  */
-const CHROMIUM = '/opt/pw-browsers/chromium';
+const CHROMIUM = process.env.TEST_CHROMIUM_PATH ?? '/opt/pw-browsers/chromium';
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Audit</title></head><body>
