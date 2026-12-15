@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Widget Lab</title>
+  <style>
+    body { font-family: sans-serif; margin: 0; padding: 16px; }
+    .row { margin: 8px 0; }
+    #overlay-wrap { position: relative; width: 200px; height: 40px; }
+    #overlay { position: absolute; inset: 0; background: #eee; }
+    #consent { position: fixed; right: 8px; bottom: 8px; width: 260px; background: #fff; border: 1px solid #999; padding: 8px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Widget Lab</h1>
+    <p>This page exercises every kind of interactive element the agent must find and use. It has links, buttons, shadow content, an embedded frame, dialogs and file inputs.</p>
+    <div class="row"><a href="/next.html">Go to next page</a> <a href="/popup.html" target="_blank">Open popup</a></div>
+    <div class="row"><button id="hello" onclick="document.getElementById('status').textContent = 'hello clicked'">Say hello</button>
+      <button aria-label="Close panel">X</button>
+      <button style="display:none">Hidden button</button></div>
+    <div class="row" id="overlay-wrap"><button id="covered">Covered button</button><div id="overlay"></div></div>
+    <div class="row"><div onclick="document.getElementById('status').textContent = 'div clicked'">Clickable div</div>
+      <div style="cursor:pointer" id="pointer-card"><span>Pointer card</span> <span>inner text</span></div></div>
+    <div class="row" id="shadow-host"></div>
+    <div class="row"><button onclick="document.getElementById('status').textContent = confirm('Are you sure?') ? 'confirmed' : 'cancelled'">Confirm it</button></div>
+    <div class="row"><label for="doc">Document</label> <input type="file" id="doc" onchange="document.getElementById('status').textContent = 'uploaded ' + this.files[0].name + ' ' + this.files[0].size"></div>
+    <div class="row"><input type="file" id="hidden-file" style="display:none" onchange="document.getElementById('status').textContent = 'chosen ' + this.files[0].name">
+      <button onclick="document.getElementById('hidden-file').click()">Choose document</button></div>
+    <div class="row"><input name="cardnumber" autocomplete="cc-number" placeholder="Card number"> <input name="nickname" placeholder="Nickname"></div>
+    <div class="row"><a href="/download">Download report</a> <a href="/go-private">Partner portal</a></div>
+    <div class="row"><iframe id="frame" src="http://localhost:__PORT__/frame.html" width="420" height="120" title="Embedded"></iframe></div>
+    <p id="status">idle</p>
+    <div style="height: 1600px"></div>
+    <a href="/next.html">Far away link</a>
+  </main>
+  <div id="consent">We use cookies to improve the site. <button>Accept all</button></div>
+  <script>
+    const root = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
+    root.innerHTML = '<button id="sb">Shadow button</button>';
+    root.getElementById('sb').addEventListener('click', () => { document.getElementById('status').textContent = 'shadow clicked'; });
+  </script>
+</body>
+</html>

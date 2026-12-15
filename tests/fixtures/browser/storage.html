@@ -1,0 +1,8 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Storage</title></head>
+<body><p id="out">reading</p>
+<script>
+  const params = new URLSearchParams(location.search);
+  if (params.get('set')) localStorage.setItem('ls-key', params.get('set'));
+  document.getElementById('out').textContent = 'local=' + localStorage.getItem('ls-key');
+</script></body></html>

@@ -1,0 +1,191 @@
+import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+
+/** Where Playwright-style browser bundles are commonly installed. */
+function bundleRoots(): string[] {
+  const roots = [process.env.PLAYWRIGHT_BROWSERS_PATH, '/opt/pw-browsers', path.join(os.homedir(), '.cache', 'ms-playwright')];
+  return roots.filter((r): r is string => typeof r === 'string' && r.trim() !== '' && r !== '0');
+}
+
+function isExecutable(file: string): boolean {
+  try {
+    if (!statSync(file).isFile()) return false;
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `/opt/pw-browsers/chromium-1243/chrome-linux64/chrome` style installs, newest revision first. */
+function scanBundles(): string[] {
+  const found: { rev: number; file: string }[] = [];
+  for (const root of bundleRoots()) {
+    let entries: string[];
+    try {
+      entries = readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const dir of entries) {
+      const m = /^chromium-(\d+)$/.exec(dir);
+      if (!m) continue;
+      let subdirs: string[];
+      try {
+        subdirs = readdirSync(path.join(root, dir));
+      } catch {
+        continue;
+      }
+      for (const sub of subdirs) {
+        if (!sub.startsWith('chrome-linux')) continue;
+        const file = path.join(root, dir, sub, 'chrome');
+        if (isExecutable(file)) found.push({ rev: Number(m[1]), file });
+      }
+    }
+    const plain = path.join(root, 'chromium', 'chrome');
+    if (isExecutable(plain)) found.push({ rev: -1, file: plain });
+  }
+  return found.sort((a, b) => b.rev - a.rev).map((f) => f.file);
+}
+
+function onPath(names: string[]): string | null {
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  for (const name of names) {
+    for (const dir of dirs) {
+      const file = path.join(dir, name);
+      if (isExecutable(file)) return file;
+    }
+  }
+  return null;
+}
+
+export interface ChromiumLookup {
+  path: string | null;
+  /** Human-readable reason when nothing usable was found. */
+  error: string | null;
+}
+
+/** Resolve the Chromium executable: configured path, bundled installs, PATH, then Playwright's registry. */
+export function findChromium(configured: string | null): ChromiumLookup {
+  if (configured) {
+    return isExecutable(configured)
+      ? { path: configured, error: null }
+      : { path: null, error: `CHROMIUM_PATH points to ${configured}, which is not an executable file.` };
+  }
+  const bundled = scanBundles()[0];
+  if (bundled) return { path: bundled, error: null };
+  const system = onPath(['chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome']);
+  if (system) return { path: system, error: null };
+  try {
+    const registry = chromium.executablePath();
+    if (registry && existsSync(registry) && isExecutable(registry)) return { path: registry, error: null };
+  } catch {
+    /* registry lookup is best effort */
+  }
+  return {
+    path: null,
+    error:
+      'No Chromium browser was found. Install Chromium (on Replit add the "chromium" Nix package), ' +
+      'set CHROMIUM_PATH to its executable, or set a remote browser (CDP URL) in Settings.',
+  };
+}
+
+export interface ProxyConfig {
+  server: string;
+  bypass?: string;
+  username?: string;
+  password?: string;
+}
+
+/** Chromium proxy-bypass entry for one NO_PROXY item, or null when Chromium cannot express it. */
+function bypassEntry(raw: string): string | null {
+  const item = raw.trim();
+  if (!item || item === '*') return null;
+  const [addr, bits] = item.split('/');
+  if (addr && net.isIPv6(addr)) {
+    if (addr === '::' && (!bits || bits === '0')) return null;
+    return bits ? `[${addr}]/${bits}` : `[${addr}]`;
+  }
+  return item;
+}
+
+/** Proxy settings from HTTPS_PROXY / https_proxy and NO_PROXY / no_proxy (null when no proxy is set). */
+export function proxyFromEnv(env: NodeJS.ProcessEnv = process.env): ProxyConfig | null {
+  const raw = (env.HTTPS_PROXY ?? env.https_proxy ?? '').trim();
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`);
+  } catch {
+    return null;
+  }
+  const config: ProxyConfig = { server: `${url.protocol}//${url.host}` };
+  if (url.username) config.username = decodeURIComponent(url.username);
+  if (url.password) config.password = decodeURIComponent(url.password);
+  const bypass = (env.NO_PROXY ?? env.no_proxy ?? '')
+    .split(',')
+    .map(bypassEntry)
+    .filter((e): e is string => e !== null);
+  // The app's own origin and local test servers live on loopback, which a proxy cannot reach.
+  for (const loopback of ['localhost', '127.0.0.1', '[::1]']) if (!bypass.includes(loopback)) bypass.push(loopback);
+  config.bypass = bypass.join(',');
+  return config;
+}
+
+export interface LaunchedBrowser {
+  context: BrowserContext;
+  /** Only set for remote (CDP) connections; local persistent contexts own their browser. */
+  browser: Browser | null;
+  mode: 'local' | 'remote';
+}
+
+export interface LocalLaunchOptions {
+  executablePath: string;
+  profileDir: string;
+  headless: boolean;
+  viewport: { width: number; height: number };
+  proxy: ProxyConfig | null;
+}
+
+export async function launchLocal(opts: LocalLaunchOptions): Promise<LaunchedBrowser> {
+  const { width, height } = opts.viewport;
+  const context = await chromium.launchPersistentContext(opts.profileDir, {
+    executablePath: opts.executablePath,
+    headless: opts.headless,
+    args: ['--no-sandbox', '--disable-dev-shm-usage', `--window-size=${width},${height}`],
+    viewport: { width, height },
+    deviceScaleFactor: 1,
+    acceptDownloads: true,
+    // The app shuts the browser down itself (after backing up the login state).
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+    timeout: 60_000,
+    ...(opts.proxy ? { proxy: opts.proxy } : {}),
+  });
+  return { context, browser: null, mode: 'local' };
+}
+
+/** Scheme, host and port of a URL: remote-browser addresses often carry an access token in the path or query. */
+export function redactEndpoint(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return 'the configured address';
+  }
+}
+
+/** The same text with every URL in it cut down to its scheme, host and port. */
+export function redactUrls(text: string): string {
+  return text.replace(/\b(?:wss?|https?):\/\/[^\s"'<>]+/gi, (url) => redactEndpoint(url));
+}
+
+export async function connectRemote(cdpUrl: string, viewport: { width: number; height: number }): Promise<LaunchedBrowser> {
+  const browser = await chromium.connectOverCDP(cdpUrl, { timeout: 30_000 });
+  const context = browser.contexts()[0] ?? (await browser.newContext({ viewport, deviceScaleFactor: 1 }));
+  return { context, browser, mode: 'remote' };
+}

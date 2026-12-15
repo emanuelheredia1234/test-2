@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sign up</title></head>
+<body>
+  <main>
+    <h1>Create your account</h1>
+    <form action="/echo" method="post">
+      <p><label for="email">Email</label> <input id="email" name="email" type="email" placeholder="you@example.com"></p>
+      <p><label>Password <input name="password" type="password"></label></p>
+      <p><select name="country" aria-label="Country"><option value="">Choose a country</option><option value="ca">Canada</option><option value="fr">France</option></select></p>
+      <p><textarea name="message" placeholder="Message"></textarea></p>
+      <p><label><input type="checkbox" name="agree" value="yes"> I agree to the terms</label></p>
+      <p><button type="submit">Send</button></p>
+    </form>
+  </main>
+</body></html>
