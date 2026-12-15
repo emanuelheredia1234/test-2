@@ -23,7 +23,7 @@ export interface TestBase {
  * scratch database on that server instead of the in-memory one, so the suite also runs against the production backend:
  *   TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres npx vitest run
  */
-async function createScratchDatabase(adminUrl: string): Promise<{ url: string; drop(): Promise<void> }> {
+export async function createScratchDatabase(adminUrl: string): Promise<{ url: string; drop(): Promise<void> }> {
   const pgModule = await import('pg');
   const { Client } = pgModule.default ?? pgModule;
   const name = `rm_test_${process.pid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
