@@ -271,7 +271,16 @@ export async function launchLocal(opts: LocalLaunchOptions): Promise<LaunchedBro
   const context = await chromium.launchPersistentContext(opts.profileDir, {
     executablePath: opts.executablePath,
     headless: opts.headless,
-    args: ['--no-sandbox', '--disable-dev-shm-usage', `--window-size=${width},${height}`, ...(opts.extraArgs ?? [])],
+    args: [
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      `--window-size=${width},${height}`,
+      // "Sign in with Google" and similar buttons otherwise use FedCM, a sign-in dialog drawn by the browser
+      // itself, which a headless browser cannot show: the click would do nothing. Without the API, sites fall
+      // back to their ordinary sign-in popup, which opens as a tab the owner can see and use.
+      '--disable-blink-features=FedCm',
+      ...(opts.extraArgs ?? []),
+    ],
     env: { ...browserEnv(), ...(opts.extraEnv ?? {}) },
     viewport: { width, height },
     deviceScaleFactor: 1,
