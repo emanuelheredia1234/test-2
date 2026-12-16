@@ -1,0 +1,65 @@
+== loader env
+LD_AUDIT=/nix/store/sj11ljhx4n79h9g0167f8lg8hp7n545m-replit_rtld_loader-1/rtld_loader.so
+LD_PRELOAD=
+LD_LIBRARY_PATH=
+REPLIT_LD_AUDIT=/nix/store/sj11ljhx4n79h9g0167f8lg8hp7n545m-replit_rtld_loader-1/rtld_loader.so
+REPLIT_RTLD_LOADER=1
+REPLIT_LD_LIBRARY_PATH set: 
+== files
+-rwx------ 1 runner runner 221207776 Dec 16 02:11 /tmp/chromium
+
+/tmp/al2023/lib:
+total 3516
+drwxr-xr-x 2 runner runner     280 Dec 16 02:11 .
+drwxr-xr-x 3 runner runner      60 Dec 16 02:11 ..
+-rwxr-xr-x 1 runner runner  203032 Dec  5 01:23 libexpat.so.1
+-rw-r--r-- 1 runner runner      84 Nov 30 01:46 libfreebl3.chk
+-rwxr-xr-x 1 runner runner   15664 Nov 30 01:45 libfreebl3.so
+-rw-r--r-- 1 runner runner      84 Nov 30 01:46 libfreeblpriv3.chk
+-rwxr-xr-x 1 runner runner 1091432 Nov 30 01:45 libfreeblpriv3.so
+-rwxr-xr-x 1 runner runner  268888 Nov 30 01:45 libnspr4.so
+-rwxr-xr-x 1 runner runner 1319272 Nov 30 01:45 libnss3.so
+-rwxr-xr-x 1 runner runner  224184 Nov 30 01:45 libnssutil3.so
+-rwxr-xr-x 1 runner runner   24144 Nov 30 01:45 libplc4.so
+-rwxr-xr-x 1 runner runner   15888 Nov 30 01:45 libplds4.so
+-rw-r--r-- 1 runner runner      84 Nov 30 01:46 libsoftokn3.chk
+-rwxr-xr-x 1 runner runner  412432 Nov 30 01:45 libsoftokn3.so
+
+/tmp/fonts:
+total 4
+drwxr-xr-x  3 runner runner  80 Dec 16 02:11 .
+drwxrwxrwt 12 runner runner 460 Dec 16 02:17 ..
+drwxr-xr-x  3 runner runner  60 Dec 16 02:11 fonts
+-rw-r--r--  1 runner runner 259 Dec  5 00:26 fonts.conf
+total 0
+drwxrwxrwt 2 root root  40 Dec 16 00:15 .
+drwxr-xr-x 6 root root 340 Dec 16 00:15 ..
+Filesystem      Size  Used Avail Use% Mounted on
+tmpfs           4.0G  386M  3.7G  10% /tmp
+shm             3.9G     0  3.9G   0% /dev/shm
+== direct run, default env
+[1216/022253.863270:ERROR:../crypto/nss_util.cc:256] Error initializing NSS with a persistent database (sql:/home/runner/.pki/nssdb): libsqlite3.so.0: cannot open shared object file: No such file or directory
+[1216/022253.863551:ERROR:../crypto/nss_util.cc:144] Error initializing NSS without a persistent database: NSS error code: -5925
+[1216/022253.863673:FATAL:../crypto/nss_util.cc:146] nss_error=-5925, os_error=0
+[1216/022253.870000:ERROR:../net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -3
+exit=132
+== direct run, loader variables removed
+[1216/022254.275327:ERROR:../crypto/nss_util.cc:256] Error initializing NSS with a persistent database (sql:/home/runner/.pki/nssdb): libsqlite3.so.0: cannot open shared object file: No such file or directory
+[1216/022254.275506:ERROR:../crypto/nss_util.cc:144] Error initializing NSS without a persistent database: NSS error code: -5925
+[1216/022254.275577:FATAL:../crypto/nss_util.cc:146] nss_error=-5925, os_error=0
+[1216/022254.280118:ERROR:../net/socket/ssl_client_socket_impl.cc:946] handshake failed; returned -1, SSL error code 1, net_error -3
+exit=132
+== direct run, no zygote + single network process
+[1216/022254.667793:ERROR:../crypto/nss_util.cc:256] Error initializing NSS with a persistent database (sql:/home/runner/.pki/nssdb): libsqlite3.so.0: cannot open shared object file: No such file or directory
+[1216/022254.668137:ERROR:../crypto/nss_util.cc:144] Error initializing NSS without a persistent database: NSS error code: -5925
+[1216/022254.668245:FATAL:../crypto/nss_util.cc:146] nss_error=-5925, os_error=0
+exit=132
+== doctor with browser debug
+2026-12-16T02:23:00.912Z pw:browser <launching> /tmp/chromium --disable-field-trial-config --disable-background-networking --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-back-forward-cache --disable-breakpad --disable-client-side-phishing-detection --disable-component-extensions-with-background-pages --disable-component-update --no-default-browser-check --disable-default-apps --disable-dev-shm-usage --disable-edgeupdater --disable-extensions --disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,BlockOriginHeaderModificationOnRedirect,Translate,AutoDeElevate,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion --enable-features=CDPScreenshotNewSurface --allow-pre-commit-input --disable-hang-monitor --disable-ipc-flooding-protection --disable-popup-blocking --disable-prompt-on-repost --disable-renderer-backgrounding --disable-updater-scheduler --force-color-profile=srgb --metrics-recording-only --no-first-run --password-store=basic --use-mock-keychain --no-service-autorun --export-tagged-pdf --disable-search-engine-choice-screen --unsafely-disable-devtools-self-xss-warnings --edge-skip-compat-layer-relaunch --disable-infobars --disable-search-engine-choice-screen --disable-sync --enable-unsafe-swiftshader --headless --hide-scrollbars --mute-audio --blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4 --no-sandbox --no-sandbox --disable-dev-shm-usage --window-size=1280,800 --in-process-gpu --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist --font-render-hinting=none --user-data-dir=/tmp/rainmaker-doctor-przrmo --remote-debugging-pipe about:blank
+2026-12-16T02:23:00.924Z pw:browser <launched> pid=7896
+2026-12-16T02:23:01.451Z pw:browser [pid=7896][err] [1216/022301.450128:INFO:CONSOLE:3] "--playwright--set--content--4f6771529bcd52df2a4478b3258de6bd--", source:  (3)
+2026-12-16T02:23:01.844Z pw:browser [pid=7896][err] [1216/022301.844346:ERROR:../crypto/nss_util.cc:256] Error initializing NSS with a persistent database (sql:/home/runner/.pki/nssdb): libsqlite3.so.0: cannot open shared object file: No such file or directory
+2026-12-16T02:23:01.845Z pw:browser [pid=7896][err] [1216/022301.844569:ERROR:../crypto/nss_util.cc:144] Error initializing NSS without a persistent database: NSS error code: -5925
+2026-12-16T02:23:01.845Z pw:browser [pid=7896][err] [1216/022301.844631:FATAL:../crypto/nss_util.cc:146] nss_error=-5925, os_error=0
+2026-12-16T02:23:01.864Z pw:browser [pid=7896] <process did exit: exitCode=null, signal=SIGILL>
+2026-12-16T02:23:01.864Z pw:browser [pid=7896] starting temporary directories cleanup
