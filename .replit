@@ -9,7 +9,7 @@ packages = ["chromium"]
 [deployment]
 deploymentTarget = "vm"
 build = ["sh", "-c", "npm install && npm run build"]
-run = ["sh", "-c", '''echo '[env-check] PATH='$PATH; echo '[env-check] which:' $(which -a chromium 2>&1 | tr '\n' ' '); echo '[env-check] store:' $(ls -d /nix/store/*chrom* 2>/dev/null | head -20 | tr '\n' ' '); echo '[env-check] repl-tools:' $(ls /repl/tools/bin 2>&1 | head -5 | tr '\n' ' '); npm run start''']
+run = ["sh", "-c", "npm run doctor || true; npm run start"]
 
 [workflows]
 runButton = "Project"
