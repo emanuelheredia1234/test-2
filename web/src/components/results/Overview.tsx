@@ -278,6 +278,7 @@ export function Overview({ campaign }: { campaign: Campaign }) {
                 name={def.label}
                 format={revenue ? revenueFormat(revenue) : def.money ? money : formatCount}
                 formatTick={revenue ? revenueTick(revenue) : def.money ? moneyTick : formatCount}
+                integer={!def.money && !revenue}
                 showTable={table}
               />
             ) : (

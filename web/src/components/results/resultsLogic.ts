@@ -123,11 +123,13 @@ export function formatRate(r: number | null): string {
 }
 
 /** Clean y-axis ticks from 0 to at least `max` (3–5 ticks, 1/2/2.5/5 × 10ⁿ steps). */
-export function niceTicks(max: number, target = 4): number[] {
+export function niceTicks(max: number, target = 4, integer = false): number[] {
   if (!Number.isFinite(max) || max <= 0) return [0, 1];
   const rough = max / target;
   const mag = 10 ** Math.floor(Math.log10(rough));
-  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= rough) ?? 10 * mag;
+  const nice = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= rough) ?? 10 * mag;
+  // Counts (visits, leads, sales) have whole-number ticks: 0.25 steps would all print as "0" or "1".
+  const step = integer ? Math.max(1, Math.ceil(nice)) : nice;
   const ticks: number[] = [];
   for (let v = 0; v < max + step - 1e-9; v += step) ticks.push(Math.round(v * 1e6) / 1e6);
   if (ticks.length < 2) ticks.push(step);

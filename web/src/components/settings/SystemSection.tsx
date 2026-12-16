@@ -2,6 +2,7 @@ import { CircleCheck, Database, HeartPulse, LogOut, RefreshCw, TriangleAlert } f
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { useAppState } from '../../lib/appState';
+import { healthWarnings } from '../../lib/health';
 import { useSession } from '../../lib/session';
 import { toast } from '../../lib/toast';
 import { Badge } from '../ui/Badge';
@@ -25,14 +26,7 @@ export function SystemSection() {
   );
 }
 
-/** Every problem /api/state reports, plus the storage durability check (same rule as Home's card). */
-export function healthWarnings(state: { warnings: string[]; storage: { durable: boolean } }): string[] {
-  const notes = [...state.warnings];
-  if (!state.storage.durable && !notes.some((w) => /durable|ephemeral|storage|wiped|redeploy/i.test(w))) {
-    notes.push('Data is stored on a temporary disk and will be lost when the app is redeployed.');
-  }
-  return notes;
-}
+export { healthWarnings };
 
 function HealthCard() {
   const { state, refresh } = useAppState();

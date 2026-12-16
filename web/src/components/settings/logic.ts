@@ -1,5 +1,5 @@
 import type { UsageRow } from '../../../../shared/api';
-import type { AccountEntry, ModelChoice, ModelInfo, ModelRole, ProviderId, ProviderStatus } from '../../../../shared/types';
+import type { AccountEntry, AiSource, AppSettings, ModelChoice, ModelInfo, ModelRole, ProviderId, ProviderStatus } from '../../../../shared/types';
 
 export const ROLE_TEXT: Record<ModelRole, { label: string; body: string }> = {
   agent: { label: 'Agent', body: 'Drives the browser and does the work. Use your strongest model here.' },
@@ -37,6 +37,30 @@ export function effectiveModel(
   }
   return { choice: autoModel(role, providers), pinned: false, ignoredPin: Boolean(pinned) };
 }
+
+/**
+ * The providers as one source sees them. With own keys: as reported. Through Replit: configured when Replit AI is
+ * available for the provider, with Replit's defaults and order (the own-key fields are left out of the model choice).
+ */
+export function providersFor(source: AiSource, providers: readonly ProviderStatus[]): ProviderStatus[] {
+  if (source === 'keys') return [...providers];
+  return providers.map((p) => ({
+    ...p,
+    configured: p.replit?.available === true,
+    defaults: { ...(p.replit?.defaults ?? {}) },
+    preference: { ...(p.replit?.preference ?? {}) },
+  }));
+}
+
+/** The pins of a source: `models` for own keys, `replitModels` for Replit. */
+export function pinsFor(source: AiSource, settings: AppSettings): Partial<Record<ModelRole, ModelChoice>> {
+  return (source === 'replit' ? settings.replitModels : settings.models) ?? {};
+}
+
+export const SOURCE_TEXT: Record<AiSource, { label: string; billing: string }> = {
+  keys: { label: 'Your own API keys', billing: 'Own key' },
+  replit: { label: 'Replit credits', billing: 'Replit credits' },
+};
 
 /** Select values: '' = automatic, otherwise "provider:model". */
 export function encodeChoice(choice: ModelChoice | null | undefined): string {
@@ -111,6 +135,8 @@ export function isRemoteBrowserUrl(input: string): boolean {
 export interface ModelUsage {
   provider: ProviderId;
   model: string;
+  /** Who billed these calls: the owner's own key or Replit credits. */
+  billing: AiSource;
   /** Jobs the model was used for, biggest spend first ('' = calls recorded without a role). */
   roles: (ModelRole | '')[];
   calls: number;
@@ -118,13 +144,17 @@ export interface ModelUsage {
   costUsd: number;
 }
 
-/** GET /api/usage rows (one per provider, model and role) folded into one line per model, most expensive first. */
+/**
+ * GET /api/usage rows (one per provider, model, role and billing source) folded into one line per model and billing
+ * source, most expensive first.
+ */
 export function usageByModel(rows: readonly UsageRow[]): ModelUsage[] {
   const map = new Map<string, ModelUsage & { roleCost: Map<ModelRole | '', number> }>();
   for (const r of rows) {
-    const key = `${r.provider}:${r.model}`;
+    const billing: AiSource = r.billing === 'replit' ? 'replit' : 'keys';
+    const key = `${r.provider}:${r.model}:${billing}`;
     const cost = Number.isFinite(r.costUsd) ? r.costUsd : 0;
-    const row = map.get(key) ?? { provider: r.provider, model: r.model, roles: [], calls: 0, tokens: 0, costUsd: 0, roleCost: new Map() };
+    const row = map.get(key) ?? { provider: r.provider, model: r.model, billing, roles: [], calls: 0, tokens: 0, costUsd: 0, roleCost: new Map() };
     row.calls += r.calls;
     row.tokens += r.inputTokens + r.outputTokens;
     row.costUsd += cost;

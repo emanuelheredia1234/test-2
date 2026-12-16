@@ -13,6 +13,7 @@ import {
 } from './format';
 import { markdownToText } from './markdown';
 import { pendingSetupStep } from './setup';
+import type { AiStatus } from '../../../shared/types';
 import { appState, campaign, provider } from './testFixtures';
 import { isEmail, normalizeWebUrl } from './url';
 
@@ -117,6 +118,25 @@ describe('pendingSetupStep', () => {
     expect(pendingSetupStep(auth, appState({ campaigns: [campaign('draft')] }))).toBe('business');
     expect(pendingSetupStep(auth, appState({ campaigns: [campaign('draft')] }), true)).toBeNull();
     expect(pendingSetupStep(auth, appState())).toBeNull();
+  });
+
+  it('counts Replit AI as set up only once it is chosen and available', () => {
+    const ai = (over: Partial<AiStatus>): AiStatus => ({
+      chosen: null,
+      active: 'replit',
+      replit: { available: true, providers: ['anthropic'], onReplit: true },
+      keys: { providers: [] },
+      borrowed: {},
+      unavailable: [],
+      notes: [],
+      ...over,
+    });
+    const noKey = { providers: [provider(false)] };
+    // Available but not chosen yet (automatic): the AI step still asks.
+    expect(pendingSetupStep(auth, appState({ ...noKey, ai: ai({}) }))).toBe('keys');
+    expect(pendingSetupStep(auth, appState({ ...noKey, ai: ai({ chosen: 'replit' }) }))).toBeNull();
+    expect(pendingSetupStep(auth, appState({ ...noKey, ai: ai({ chosen: 'replit', replit: { available: false, providers: [], onReplit: true } }) }))).toBe('keys');
+    expect(pendingSetupStep(auth, appState({ ...noKey, ai: ai({ chosen: 'keys', active: 'keys' }) }))).toBe('keys');
   });
 });
 

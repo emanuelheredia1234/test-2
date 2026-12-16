@@ -48,14 +48,16 @@ function validateSettings(body) {
   num(body.browser?.height, 600, 1200, true, 'browser.height');
   url(body, 'notifyWebhookUrl', /^https:\/\//i, 'The notification webhook must be an https:// URL');
   url(body.browser, 'cdpUrl', /^(wss?|https?):\/\//i, 'The remote browser address must start with ws://, wss://, http:// or https://');
-  if (body.models !== undefined) {
-    if (!isObj(body.models)) throw invalid('models: expected an object');
-    for (const [role, choice] of Object.entries(body.models)) {
-      if (!ROLES.includes(role)) throw invalid(`models.${role}: unknown role`);
+  for (const field of ['models', 'replitModels']) {
+    if (body[field] === undefined) continue;
+    if (!isObj(body[field])) throw invalid(`${field}: expected an object`);
+    for (const [role, choice] of Object.entries(body[field])) {
+      if (!ROLES.includes(role)) throw invalid(`${field}.${role}: unknown role`);
       if (choice === null || choice === undefined) continue;
-      if (!isObj(choice) || !PROVIDERS.includes(choice.provider) || !String(choice.model ?? '').trim()) throw invalid(`models.${role}: invalid model`);
+      if (!isObj(choice) || !PROVIDERS.includes(choice.provider) || !String(choice.model ?? '').trim()) throw invalid(`${field}.${role}: invalid model`);
     }
   }
+  if (body.aiSource !== undefined && body.aiSource !== null && !['keys', 'replit'].includes(body.aiSource)) throw invalid('aiSource: invalid option');
   if (body.blockedDomains !== undefined && (!Array.isArray(body.blockedDomains) || body.blockedDomains.length > 200)) {
     throw invalid('blockedDomains: at most 200 entries');
   }
@@ -69,6 +71,7 @@ export function registerBrainSettings(router) {
     merge(s.settings, body);
     // The real server drops null pins (deepMerge + sanitize), so "automatic" means the key is absent.
     for (const role of ROLES) if (s.settings.models?.[role] === null) delete s.settings.models[role];
+    for (const role of ROLES) if (s.settings.replitModels?.[role] === null) delete s.settings.replitModels[role];
     emitStatus(s);
     return s.settings;
   });
@@ -92,16 +95,18 @@ export function registerBrainSettings(router) {
     return { ok: true, status: 200, message: 'Sent. The webhook accepted the message (HTTP 200 OK).' };
   });
 
-  // As GET /api/usage: calls, tokens and cost per provider, model and role. The mock derives them from its runs.
+  // As GET /api/usage: calls, tokens and cost per provider, model, role and billing source. The mock derives them from
+  // its runs (billed to Replit credits in the 'replit' scenario).
   r('GET', '/api/usage', ({ s, query }) => {
     const raw = query.get('days');
     if (raw !== null && raw !== '' && !Number.isInteger(Number(raw))) throw invalid('days must be a whole number');
     const days = Math.max(1, Math.min(365, Number(raw) || 30));
     const since = new Date(Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) - (days - 1) * 86_400_000);
     const rows = new Map();
-    const add = (provider, model, role, calls, inputTokens, outputTokens, costUsd) => {
-      const key = `${provider}:${model}:${role}`;
-      const row = rows.get(key) ?? { provider, model, role, calls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 };
+    const replit = s.scenario === 'replit';
+    const add = (provider, model, role, calls, inputTokens, outputTokens, costUsd, billing = 'keys') => {
+      const key = `${provider}:${model}:${role}:${billing}`;
+      const row = rows.get(key) ?? { provider, model, role, calls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0, billing };
       row.calls += calls;
       row.inputTokens += inputTokens;
       row.outputTokens += outputTokens;
@@ -110,13 +115,18 @@ export function registerBrainSettings(router) {
     };
     for (const run of s.runs) {
       if (!run.provider || !run.model || Date.parse(run.startedAt) < since.getTime()) continue;
-      add(run.provider, run.model, run.kind === 'chat' ? 'fast' : 'agent', Math.max(1, run.steps), run.inputTokens, run.outputTokens, run.costUsd);
+      const model = replit ? (run.kind === 'chat' ? 'claude-haiku-4-5' : 'claude-opus-5') : run.model;
+      add(run.provider, model, run.kind === 'chat' ? 'fast' : 'agent', Math.max(1, run.steps), run.inputTokens, run.outputTokens, run.costUsd, replit ? 'replit' : 'keys');
     }
     if (s.runs.length) add('google', 'gemini-flash', 'fast', 42, 61_000, 8_200, 0.03);
     const list = [...rows.values()].sort((a, b) => b.costUsd - a.costUsd || b.calls - a.calls);
     const totals = { calls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 };
-    for (const r of list) for (const k of Object.keys(totals)) totals[k] += r[k];
-    return { days, since: since.toISOString(), rows: list, totals };
+    const bySource = { keys: 0, replit: 0 };
+    for (const r of list) {
+      for (const k of Object.keys(totals)) totals[k] += r[k];
+      bySource[r.billing] = Math.round((bySource[r.billing] + r.costUsd) * 1e6) / 1e6;
+    }
+    return { days, since: since.toISOString(), rows: list, totals, bySource };
   });
 
   r('POST', '/api/auth/password', ({ s, body }) => {

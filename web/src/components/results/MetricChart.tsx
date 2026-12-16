@@ -26,6 +26,7 @@ export function MetricChart({
   formatTick,
   height = 220,
   showTable = false,
+  integer = false,
 }: {
   points: readonly ChartPoint[];
   name: string;
@@ -35,13 +36,15 @@ export function MetricChart({
   formatTick: (v: number) => string;
   height?: number;
   showTable?: boolean;
+  /** Whole-number values (counts): the y axis gets whole-number ticks. */
+  integer?: boolean;
 }) {
   const [ref, width] = useElementWidth<HTMLDivElement>();
   const [active, setActive] = useState<number | null>(null);
   const tableId = useId();
   const n = points.length;
   const max = Math.max(0, ...points.map((p) => p.value));
-  const ticks = niceTicks(max);
+  const ticks = niceTicks(max, 4, integer);
   const top = ticks[ticks.length - 1] || 1;
   const labelW = Math.max(...ticks.map((t) => formatTick(t).length)) * 7 + TICK_GAP;
   const left = Math.max(24, labelW);
@@ -128,7 +131,8 @@ export function MetricChart({
                 key={points[i].day}
                 x={x(i)}
                 y={height - 8}
-                textAnchor={weekly ? 'middle' : i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}
+                // The last label ends at the right edge (centred, "Wed" was cut to "Wec").
+                textAnchor={i === n - 1 ? 'end' : weekly ? 'middle' : i === 0 ? 'start' : 'middle'}
                 className="fill-ink-3 text-[11px]"
               >
                 {formatDay(points[i].day, weekly ? 'weekday' : 'date')}

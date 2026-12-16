@@ -17,7 +17,9 @@ import {
 import type { ModelInfo, ModelRole } from '../../shared/types';
 import { createLogger } from '../util/log';
 import { errorMessage, hostMatches, hostOf, isPlainObject, newId, sleep, truncate } from '../util/misc';
+import { createDegrader, type OptionalFeature } from './degrade';
 import type { ProviderPricing } from './pricing';
+import { REPLIT_CAPABILITIES, REPLIT_DEFAULTS, replitModelInfos, scrubGateway } from './replit';
 import { durationToMs } from './retry-after';
 import {
   LlmError,
@@ -66,6 +68,8 @@ export const GOOGLE_PRICING: ProviderPricing = {
     'gemini-3.5-flash-lite': { input: 0.3, output: 2.5, cachedInput: 0.03 },
     'gemini-3.1-pro': { input: 2, output: 12, cachedInput: 0.2 },
     'gemini-3.1-flash-lite': { input: 0.25, output: 1.5, cachedInput: 0.025 },
+    // Gemini 3 Pro Preview (offered through Replit), prompts up to 200K tokens.
+    'gemini-3-pro': { input: 2, output: 12, cachedInput: 0.2 },
     'gemini-3-flash': { input: 0.5, output: 3, cachedInput: 0.05 },
     'gemini-2.5-pro': { input: 1.5, output: 7.5, cachedInput: 0.15 },
     'gemini-2.5-flash': { input: 0.3, output: 2.5, cachedInput: 0.03 },
@@ -127,17 +131,51 @@ const MAX_OUTPUT_WITH_THINKING = 32_768;
 const VIDEO_SYSTEM =
   'Answer the question using only what is shown and said in the video. If the video does not answer it, say so plainly.';
 
-export const createGoogleProvider: ProviderFactory = (apiKey) => {
-  // The SDK defaults to API v1, which lacks the -latest aliases and the Interactions API.
-  const client = new GoogleGenAI({ apiKey, apiVersion: 'v1beta', httpOptions: { timeout: REQUEST_TIMEOUT_MS } });
+/** One generateContent request, as the gateway degrader sees it. */
+interface Generate {
+  model: string;
+  contents: Content[];
+  config: GenerateContentConfig;
+}
 
-  async function generate(model: string, contents: Content[], config: GenerateContentConfig, signal?: AbortSignal) {
-    if (signal?.aborted) throw new LlmError('google', 'aborted', 'The request was aborted');
+/** Optional parts of a request that a gateway may not accept (see server/llm/degrade.ts). */
+const GATEWAY_FEATURES: OptionalFeature<Generate>[] = [
+  {
+    id: 'thinking',
+    label: 'the thinking setting',
+    present: (g) => g.config.thinkingConfig !== undefined,
+    strip: (g) => {
+      const { thinkingConfig: _, ...config } = g.config;
+      return { ...g, config };
+    },
+    blame: /thinking/i,
+  },
+];
+
+export const createGoogleProvider: ProviderFactory = (apiKey, endpoint) => {
+  // The SDK defaults to API v1, which lacks the -latest aliases and the Interactions API. A gateway's path carries
+  // its own version (none for Replit's, see REPLIT_GATEWAY).
+  const client = endpoint
+    ? new GoogleGenAI({ apiKey, httpOptions: { apiVersion: endpoint.apiVersion ?? '', baseUrl: endpoint.baseUrl, timeout: REQUEST_TIMEOUT_MS } })
+    : new GoogleGenAI({ apiKey, apiVersion: 'v1beta', httpOptions: { timeout: REQUEST_TIMEOUT_MS } });
+  const replit = endpoint?.profile === 'replit';
+  const scrub = (m: string) => scrubGateway(m, endpoint ? { apiKey, baseUrl: endpoint.baseUrl } : null);
+  const gateway = endpoint ? createDegrader('google', GATEWAY_FEATURES, log, scrub) : null;
+  /** Gateway facts learned at run time (no model listing), for the self-check. */
+  const notes = new Set<string>();
+
+  async function send(model: string, contents: Content[], config: GenerateContentConfig, signal?: AbortSignal) {
     try {
       return await client.models.generateContent({ model, contents, config: { ...config, abortSignal: signal } });
     } catch (err) {
       throw toLlmError(err, signal);
     }
+  }
+
+  async function generate(model: string, contents: Content[], config: GenerateContentConfig, signal?: AbortSignal) {
+    if (signal?.aborted) throw new LlmError('google', 'aborted', 'The request was aborted');
+    if (!gateway) return send(model, contents, config, signal);
+    return gateway.send({ model, contents, config }, (g) => send(g.model, g.contents, g.config, signal));
   }
 
   async function deepResearch(req: DeepResearchRequest & { model: string }): Promise<DeepResearchResult> {
@@ -224,7 +262,7 @@ export const createGoogleProvider: ProviderFactory = (apiKey) => {
     }
   }
 
-  return {
+  const provider = {
     id: 'google',
 
     async call(req: LlmRequest): Promise<LlmResponse> {
@@ -242,7 +280,12 @@ export const createGoogleProvider: ProviderFactory = (apiKey) => {
         }
         return models.sort(compareModels);
       } catch (err) {
-        throw toLlmError(err);
+        const e = toLlmError(err);
+        if (!replit || e.kind === 'aborted') throw e;
+        // Model listing through Replit is not documented: fall back to the models Replit publishes.
+        if (!notes.has('model listing')) log.warn(`the gateway did not list models (${truncate(scrub(e.message), 300)}); using Replit's published list`);
+        notes.add('model listing');
+        return replitModelInfos('google');
       }
     },
 
@@ -254,7 +297,7 @@ export const createGoogleProvider: ProviderFactory = (apiKey) => {
       }
     },
 
-    defaults: () => ({ ...GOOGLE_DEFAULTS }),
+    defaults: () => ({ ...(replit ? REPLIT_DEFAULTS.google : GOOGLE_DEFAULTS) }),
 
     async generateImage(req: ImageRequest): Promise<ImageResult> {
       if (!req.prompt.trim()) throw new LlmError('google', 'invalid_request', 'The image prompt is empty');
@@ -298,6 +341,13 @@ export const createGoogleProvider: ProviderFactory = (apiKey) => {
 
     deepResearch,
   } satisfies LlmProvider;
+  if (!endpoint) return provider;
+  const offers = (cap: 'search' | 'image' | 'video' | 'deepResearch') => !replit || endpoint.probe === true || REPLIT_CAPABILITIES.google.includes(cap);
+  const out: LlmProvider = { ...provider, webSearch: offers('search'), degraded: () => [...(gateway?.dropped() ?? []), ...notes] };
+  if (!offers('image')) delete out.generateImage;
+  if (!offers('video')) delete out.analyzeVideo;
+  if (!offers('deepResearch')) delete out.deepResearch;
+  return out;
 };
 
 // ───────────────────────────────────────────────────────────── request building

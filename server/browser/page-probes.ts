@@ -24,10 +24,14 @@ export async function evaluateHandleIn<A, R>(frame: Frame, fn: (arg: A) => R, ar
 /** A cheap fingerprint of the visible state, to tell the model when an action changed nothing. */
 export function pageSignature(): string {
   const active = document.activeElement;
+  // A hash of the text, not only its length: "Clicks: 1" → "Clicks: 2" is a change of the same length.
+  const text = document.body?.innerText ?? '';
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0;
   return [
     location.href,
     document.title,
-    document.body?.innerText.length ?? 0,
+    `${text.length}:${hash}`,
     document.getElementsByTagName('*').length,
     document.querySelectorAll(':checked').length,
     document.querySelectorAll('[aria-expanded=true], [aria-selected=true], [aria-checked=true], details[open], dialog[open]').length,

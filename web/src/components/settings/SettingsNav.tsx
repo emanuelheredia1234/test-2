@@ -13,7 +13,7 @@ import { EmptyState } from '../ui/EmptyState';
 import { LoadingRegion, Skeleton } from '../ui/Skeleton';
 import { useSettingsData } from './SettingsContext';
 import { SETTINGS_SECTIONS, type SettingsSectionId } from './sections';
-import { healthWarnings } from './SystemSection';
+import { healthWarnings } from '../../lib/health';
 
 /** One-line state per section, so the phone index answers "is everything fine?" at a glance. */
 function useSummaries(settings: AppSettings | undefined): Record<SettingsSectionId, { text: string; warn?: boolean }> {
@@ -26,7 +26,14 @@ function useSummaries(settings: AppSettings | undefined): Record<SettingsSection
   const autonomy = settings ? AUTONOMY_OPTIONS.find((o) => o.value === settings.autonomy)?.title : undefined;
   return {
     product: campaign ? { text: campaign.name } : { text: 'Nothing to sell yet', warn: true },
-    ai: connected ? { text: `${connected} of ${list.length} providers connected` } : { text: 'No AI key yet', warn: true },
+    ai:
+      state.ai?.active === 'replit'
+        ? state.ai.replit.available
+          ? { text: 'Runs on Replit credits' }
+          : { text: 'Replit AI not available', warn: true }
+        : connected
+          ? { text: `${connected} of ${list.length} providers connected` }
+          : { text: 'No AI key yet', warn: true },
     autonomy: settings ? { text: `${autonomy ?? settings.autonomy} · ${formatUsd(settings.dailyBudgetUsd)} a day` } : { text: '' },
     business: settings
       ? settings.business.businessName

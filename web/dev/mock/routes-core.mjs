@@ -1,7 +1,7 @@
 // Mock API routes: auth, state, settings, providers, agent, campaigns, files, tasks, runs, events, memory, help, chat.
 import { HttpError, invalid, notFound, raw } from './http.mjs';
 import { scheduleChatReply } from './sim.mjs';
-import { agentStatus, browserStatus, emit, emitStatus, newId, providerStatus } from './state.mjs';
+import { agentStatus, aiStatus, browserStatus, emit, emitStatus, newId, providerStatus, REPLIT } from './state.mjs';
 
 const now = () => new Date().toISOString();
 const ok = { ok: true };
@@ -103,8 +103,9 @@ export function registerCore(router) {
 
   r('GET', '/api/state', ({ s }) => ({
     appName: s.auth.appName, version: '0.1.0-mock', publicBaseUrl: s.baseUrl, agent: agentStatus(s), browser: browserStatus(s),
-    providers: providerStatus(s), campaigns: s.campaigns, storage: s.storage, warnings: s.warnings,
+    providers: providerStatus(s), ai: aiStatus(s), campaigns: s.campaigns, storage: s.storage, warnings: s.warnings,
   }));
+  r('GET', '/api/ai', ({ s }) => aiStatus(s));
   r('GET', '/api/settings', ({ s }) => s.settings);
   r('PATCH', '/api/settings', ({ s, body }) => {
     if (!isObj(body)) throw invalid('Expected an object');
@@ -132,7 +133,13 @@ export function registerCore(router) {
     emitStatus(s);
     return providerStatus(s).find((p) => p.id === params.id) ?? (() => { throw notFound('Unknown provider'); })();
   });
-  r('GET', '/api/providers/:id/models', ({ s, params }) => {
+  r('GET', '/api/providers/:id/models', ({ s, params, query }) => {
+    const source = query.get('source') ?? 'keys';
+    if (source !== 'keys' && source !== 'replit') throw invalid('source must be "keys" or "replit"');
+    if (source === 'replit') {
+      if (!s.replit.providers.includes(params.id)) return [];
+      return REPLIT.models[params.id].map((id) => ({ id, label: id, provider: params.id, vision: !id.includes('image'), tools: !id.includes('image'), image: id.includes('image'), contextWindow: null }));
+    }
     if (!s.keys[params.id]) throw new HttpError(409, 'conflict', 'Add a key for this provider first');
     return (MODELS[params.id] ?? []).map(([id, label]) => ({ id, label, provider: params.id, vision: !id.includes('image'), tools: !id.includes('image'), image: id.includes('image'), contextWindow: 200000 }));
   });

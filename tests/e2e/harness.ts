@@ -413,6 +413,7 @@ export async function startE2E(opts: E2EOptions = {}): Promise<E2E> {
       host: '127.0.0.1',
       agentAutostart: false,
       envKeys: { anthropic: null, openai: null, google: null },
+      replitAi: {},
       chromiumPath: CHROMIUM_PATH,
       browserCdpUrl: null,
       browserHeadless: true,

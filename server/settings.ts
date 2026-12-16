@@ -1,5 +1,5 @@
 import type { AppSettings, ModelChoice, ModelRole } from '../shared/types';
-import { MODEL_ROLES, PROVIDER_IDS } from '../shared/types';
+import { AI_SOURCES, MODEL_ROLES, PROVIDER_IDS } from '../shared/types';
 import type { Repos } from './db/repos';
 import { clamp, deepMerge, isPlainObject } from './util/misc';
 
@@ -11,6 +11,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   idleSeconds: 20,
   effort: 'medium',
   models: {},
+  aiSource: null,
+  replitModels: {},
   business: { ownerName: '', businessName: '', email: '', phone: '', website: '', address: '', notes: '' },
   blockedDomains: [],
   learning: { enabled: true, everyHours: 24 },
@@ -24,18 +26,23 @@ const num = (v: unknown, min: number, max: number, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? clamp(v, min, max) : fallback;
 
 /** Coerce arbitrary stored/patched JSON into a valid AppSettings (unknown keys dropped, numbers clamped). */
-export function sanitizeSettings(input: unknown): AppSettings {
-  const raw = (isPlainObject(input) ? input : {}) as Record<string, any>;
-  const d = DEFAULT_SETTINGS;
+function sanitizeModels(input: unknown): Partial<Record<ModelRole, ModelChoice>> {
   const models: Partial<Record<ModelRole, ModelChoice>> = {};
-  if (isPlainObject(raw.models)) {
+  if (isPlainObject(input)) {
     for (const role of MODEL_ROLES) {
-      const m = (raw.models as Record<string, any>)[role];
+      const m = (input as Record<string, any>)[role];
       if (isPlainObject(m) && PROVIDER_IDS.includes(m.provider as any) && typeof m.model === 'string' && m.model.trim()) {
         models[role] = { provider: m.provider as ModelChoice['provider'], model: m.model.trim().slice(0, 120) };
       }
     }
   }
+  return models;
+}
+
+export function sanitizeSettings(input: unknown): AppSettings {
+  const raw = (isPlainObject(input) ? input : {}) as Record<string, any>;
+  const d = DEFAULT_SETTINGS;
+  const models = sanitizeModels(raw.models);
   const b = isPlainObject(raw.business) ? (raw.business as Record<string, unknown>) : {};
   const br = isPlainObject(raw.browser) ? (raw.browser as Record<string, unknown>) : {};
   const learning = isPlainObject(raw.learning) ? (raw.learning as Record<string, unknown>) : {};
@@ -50,6 +57,8 @@ export function sanitizeSettings(input: unknown): AppSettings {
     idleSeconds: Math.round(num(raw.idleSeconds, 0, 3600, d.idleSeconds)),
     effort: ['low', 'medium', 'high'].includes(raw.effort) ? raw.effort : d.effort,
     models,
+    aiSource: AI_SOURCES.includes(raw.aiSource) ? raw.aiSource : null,
+    replitModels: sanitizeModels(raw.replitModels),
     business: {
       ownerName: str(b.ownerName, 200),
       businessName: str(b.businessName, 200),

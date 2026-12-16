@@ -1,6 +1,6 @@
 import { prettifyError, type ZodType } from 'zod';
-import type { ModelChoice, ModelInfo, ModelRole, ProviderId, ProviderStatus } from '../../shared/types';
-import { PROVIDER_IDS } from '../../shared/types';
+import type { AiCapability, AiSource, AiStatus, ModelChoice, ModelInfo, ModelRole, ProviderId, ProviderStatus } from '../../shared/types';
+import { AI_CAPABILITIES, PROVIDER_IDS } from '../../shared/types';
 import type { Config } from '../config';
 import type { Repos } from '../db/repos';
 import type { SettingsStore } from '../settings';
@@ -9,6 +9,16 @@ import { createLogger, type Logger } from '../util/log';
 import { errorMessage, extractJson, isAbortError, sleep, startOfUtcDay, truncate, withTimeout } from '../util/misc';
 import { estimateCost, estimateImageCost, type ProviderPricing } from './pricing';
 import { DEFAULT_FACTORIES, PROVIDER_DEFAULTS, PROVIDER_LABELS, PROVIDER_PRICING, ROLE_PREFERENCE, preferenceOf } from './providers';
+import {
+  REPLIT_CAPABILITIES,
+  REPLIT_DEFAULTS,
+  REPLIT_GATEWAY,
+  REPLIT_ROLE_PREFERENCE,
+  isReplitModel,
+  replitPreferenceOf,
+  scrubGateway,
+  type ReplitEndpoint,
+} from './replit';
 import { LlmError, type Brain, type CallMeta, type Capability, type LlmProvider, type LlmRequest, type ProviderFactory, type Usage } from './types';
 
 export interface BrainOptions {
@@ -44,6 +54,17 @@ interface Candidate {
   model: string;
   client: LlmProvider;
   key: string;
+  /** Who bills the call: the owner's own key or Replit credits. */
+  billing: AiSource;
+  /** Removes the credential (and, for Replit, the gateway address) from a message. */
+  scrub: (message: string) => string;
+}
+
+/** A usable adapter for one provider and source. */
+interface Client {
+  client: LlmProvider;
+  key: string;
+  scrub: (message: string) => string;
 }
 
 type Supports = (client: LlmProvider) => boolean;
@@ -53,10 +74,12 @@ type Charge = (c: Candidate, usage: Usage, model?: string) => Promise<void>;
 const hasImage: Supports = (p) => typeof p.generateImage === 'function';
 const hasVideo: Supports = (p) => typeof p.analyzeVideo === 'function';
 const hasDeepResearch: Supports = (p) => typeof p.deepResearch === 'function';
+/** Own-key adapters always can; a gateway adapter says when its built-in web search is not offered. */
+const hasSearch: Supports = (p) => p.webSearch !== false;
 
 /** Which role picks the model for a capability, and which providers can serve it. */
 const CAPABILITIES: Record<Capability, { role: ModelRole; supports?: Supports; what: string }> = {
-  search: { role: 'research', what: 'search the web' },
+  search: { role: 'research', supports: hasSearch, what: 'search the web' },
   image: { role: 'image', supports: hasImage, what: 'generate images' },
   video: { role: 'research', supports: hasVideo, what: 'analyse videos' },
   deepResearch: { role: 'research', supports: hasDeepResearch, what: 'run deep research' },
@@ -69,6 +92,16 @@ const deepResearchPrice: Pricer = (pricing, model, usage) =>
   usage.inputTokens + usage.outputTokens > 0 ? estimateCost(pricing, model, usage) : (pricing.deepResearchFlat ?? DEEP_RESEARCH_FALLBACK_USD);
 
 const secretName = (id: ProviderId) => `key:${id}`;
+/** Adapter cache / last-error slot of a provider in a source. */
+const slotOf = (source: AiSource, id: ProviderId) => `${source}:${id}`;
+const otherSource = (source: AiSource): AiSource => (source === 'keys' ? 'replit' : 'keys');
+const SOURCE_TEXT: Record<AiSource, string> = { keys: 'your own API keys', replit: 'Replit AI (billed to your Replit credits)' };
+const CAPABILITY_TEXT: Record<AiCapability, string> = {
+  search: 'Web search',
+  image: 'Image generation',
+  video: 'YouTube video analysis',
+  deepResearch: 'Deep research',
+};
 const keyHint = (key: string) => (key.length > 8 ? key.slice(-4) : null);
 const jitter = (ms: number) => Math.round(ms * (0.8 + Math.random() * 0.4));
 const tokens = (n: number | undefined) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0);
@@ -93,10 +126,19 @@ function toLlmError(err: unknown, provider: ProviderId, signal?: AbortSignal): L
   return new LlmError(provider, 'unknown', truncate(errorMessage(err), 500));
 }
 
-/** Provider error messages must never carry the key itself into logs, the dashboard or the caller. */
-function redact(err: LlmError, key: string): LlmError {
-  if (key.length < 8 || !err.message.includes(key)) return err;
-  return new LlmError(err.provider, err.kind, err.message.replaceAll(key, '[redacted]'), err.status, {
+/** Own key: the key itself is replaced. */
+function keyScrubber(key: string): (message: string) => string {
+  return (message) => (key.length < 8 ? message : message.replaceAll(key, '[redacted]'));
+}
+
+/**
+ * Provider error messages must never carry the key itself (or, for Replit, the integration's token and gateway
+ * address) into logs, the dashboard or the caller.
+ */
+function redact(err: LlmError, scrub: (message: string) => string): LlmError {
+  const message = scrub(err.message);
+  if (message === err.message) return err;
+  return new LlmError(err.provider, err.kind, message, err.status, {
     billedUsage: err.billedUsage,
     billedModel: err.billedModel,
     retryAfterMs: err.retryAfterMs,
@@ -143,16 +185,23 @@ export function createBrain(opts: BrainOptions): Brain {
 
   let generation = 0;
   const keys = new Map<ProviderId, KeyInfo | null>();
-  /** One adapter instance per provider and key; `client: null` remembers that the factory failed for that key. */
-  const clients = new Map<ProviderId, { key: string; client: LlmProvider | null }>();
-  const modelCache = new Map<ProviderId, { key: string; at: number; list: ModelInfo[] }>();
-  const modelLoads = new Map<ProviderId, { key: string; promise: Promise<ModelInfo[]> }>();
-  const lastErrors = new Map<ProviderId, string>();
+  /**
+   * One adapter instance per source, provider and credential (slotOf); `client: null` remembers that the factory
+   * failed for that credential. Replit adapters survive invalidate(): their credential comes from the environment,
+   * and they remember which optional request features the gateway rejected.
+   */
+  const clients = new Map<string, { key: string; client: LlmProvider | null }>();
+  const modelCache = new Map<string, { key: string; at: number; list: ModelInfo[] }>();
+  const modelLoads = new Map<string, { key: string; promise: Promise<ModelInfo[]> }>();
+  /** Last error per slot (slotOf). */
+  const lastErrors = new Map<string, string>();
+  /** Pins and borrowed capabilities already logged, so each is said once. */
+  const told = new Set<string>();
 
   function invalidate(): void {
     generation++;
     keys.clear();
-    clients.clear();
+    for (const slot of [...clients.keys()]) if (slot.startsWith('keys:')) clients.delete(slot);
     modelCache.clear();
     modelLoads.clear();
   }
@@ -162,8 +211,25 @@ export function createBrain(opts: BrainOptions): Brain {
     if (!PROVIDER_IDS.includes(id)) throw badRequest(`Unknown AI provider "${String(id)}"`);
   }
 
-  function noteError(id: ProviderId, err: LlmError): void {
-    lastErrors.set(id, truncate(err.message, 300));
+  function noteError(source: AiSource, id: ProviderId, err: LlmError): void {
+    lastErrors.set(slotOf(source, id), truncate(err.message, 300));
+  }
+
+  function tellOnce(key: string, message: string): void {
+    if (told.has(key)) return;
+    told.add(key);
+    log.info(message);
+  }
+
+  /** Replit AI Integrations credentials of a provider (from the environment), or null. */
+  function replitEndpoint(id: ProviderId): ReplitEndpoint | null {
+    return config.replitAi?.[id] ?? null;
+  }
+
+  function scrubberFor(source: AiSource, key: string, id: ProviderId): (message: string) => string {
+    if (source === 'keys') return keyScrubber(key);
+    const endpoint = replitEndpoint(id);
+    return (message) => scrubGateway(message, endpoint);
   }
 
   /** The stored key (source `app`) wins over the environment secret (source `env`). */
@@ -178,22 +244,54 @@ export function createBrain(opts: BrainOptions): Brain {
     return info;
   }
 
-  async function clientFor(id: ProviderId): Promise<{ client: LlmProvider; key: string } | null> {
-    const k = await keyInfo(id);
+  /** The adapter of `id` in `source` (own key, or Replit's gateway), or null when that source lacks the provider. */
+  async function clientFor(id: ProviderId, source: AiSource = 'keys'): Promise<Client | null> {
+    const endpoint = source === 'replit' ? replitEndpoint(id) : null;
+    const k = source === 'replit' ? (endpoint ? { key: endpoint.apiKey } : null) : await keyInfo(id);
     if (!k) return null;
-    const cached = clients.get(id);
-    if (cached && cached.key === k.key) return cached.client ? { client: cached.client, key: k.key } : null;
+    const slot = slotOf(source, id);
+    const scrub = scrubberFor(source, k.key, id);
+    const cached = clients.get(slot);
+    if (cached && cached.key === k.key) return cached.client ? { client: cached.client, key: k.key, scrub } : null;
     try {
-      const client = factoryFor(id)(k.key);
-      clients.set(id, { key: k.key, client });
-      return { client, key: k.key };
+      // The owner's key only ever goes to the vendor; the integration's token only to Replit's gateway.
+      const client = endpoint
+        ? factoryFor(id)(k.key, { baseUrl: endpoint.baseUrl, profile: 'replit', ...(id === 'google' ? { apiVersion: REPLIT_GATEWAY.googleApiVersion } : {}) })
+        : factoryFor(id)(k.key);
+      clients.set(slot, { key: k.key, client });
+      return { client, key: k.key, scrub };
     } catch (err) {
-      const e = redact(toLlmError(err, id), k.key);
-      noteError(id, e);
-      log.warn(`${PROVIDER_LABELS[id]} could not be initialised: ${e.message}`);
-      clients.set(id, { key: k.key, client: null });
+      const e = redact(toLlmError(err, id), scrub);
+      noteError(source, id, e);
+      log.warn(`${PROVIDER_LABELS[id]}${source === 'replit' ? ' through Replit' : ''} could not be initialised: ${e.message}`);
+      clients.set(slot, { key: k.key, client: null });
       return null;
     }
+  }
+
+  interface Sources {
+    chosen: AiSource | null;
+    active: AiSource | null;
+    keyed: ProviderId[];
+    replit: ProviderId[];
+  }
+
+  /**
+   * The owner's choice wins, even when that source has nothing configured (then nothing runs: the money is the
+   * owner's, so the other source is never used silently for the agent's jobs). Automatic: own keys when any key
+   * exists, else Replit AI when the integration is present.
+   */
+  async function sources(): Promise<Sources> {
+    const [s, infos] = await Promise.all([settings.get(), Promise.all(PROVIDER_IDS.map(keyInfo))]);
+    const keyed = PROVIDER_IDS.filter((_, i) => infos[i] !== null);
+    const replit = PROVIDER_IDS.filter((id) => replitEndpoint(id) !== null);
+    const active = s.aiSource ?? (keyed.length ? 'keys' : replit.length ? 'replit' : null);
+    return { chosen: s.aiSource, active, keyed, replit };
+  }
+
+  /** A Replit pin is only sent when Replit offers the model (its catalogue, or the gateway's own list). */
+  function offeredByReplit(id: ProviderId, model: string): boolean {
+    return isReplitModel(id, model) || Boolean(modelCache.get(slotOf('replit', id))?.list.some((m) => m.id === model));
   }
 
   function defaultsOf(id: ProviderId, client: LlmProvider): Partial<Record<ModelRole, string>> {
@@ -209,35 +307,63 @@ export function createBrain(opts: BrainOptions): Brain {
    * Who can serve `role`, best first: the owner's pinned model (when its provider is configured), that provider's
    * own default (rescues a retired pinned model), then each configured provider of ROLE_PREFERENCE with a default.
    */
-  async function candidates(role: ModelRole, supports?: Supports): Promise<Candidate[]> {
+  async function candidates(role: ModelRole, supports: Supports | undefined, source: AiSource): Promise<Candidate[]> {
     const ok = (c: LlmProvider) => (role !== 'image' || hasImage(c)) && (supports?.(c) ?? true);
     const out: Candidate[] = [];
     const add = (c: Candidate) => {
       if (!out.some((o) => o.provider === c.provider && o.model === c.model)) out.push(c);
     };
-    const pinned = (await settings.get()).models[role];
+    const s = await settings.get();
+    // Pins are per source: a model pinned for the owner's key is never sent to Replit, nor the reverse.
+    const pinned = (source === 'replit' ? s.replitModels : s.models)[role];
+    const order = (source === 'replit' ? REPLIT_ROLE_PREFERENCE : ROLE_PREFERENCE)[role];
     if (pinned) {
-      const e = await clientFor(pinned.provider);
-      if (e && ok(e.client)) add({ provider: pinned.provider, model: pinned.model, ...e });
+      const e = await clientFor(pinned.provider, source);
+      if (e && ok(e.client)) {
+        if (source === 'keys' || offeredByReplit(pinned.provider, pinned.model)) add({ provider: pinned.provider, model: pinned.model, billing: source, ...e });
+        else tellOnce(`pin:${role}:${pinned.model}`, `${pinned.model} is pinned for ${role} but Replit does not offer it; using the default instead`);
+      }
     }
-    for (const id of pinned ? [pinned.provider, ...ROLE_PREFERENCE[role]] : ROLE_PREFERENCE[role]) {
-      const e = await clientFor(id);
+    for (const id of pinned ? [pinned.provider, ...order] : order) {
+      const e = await clientFor(id, source);
       if (!e || !ok(e.client)) continue;
       const model = defaultsOf(id, e.client)[role];
-      if (model) add({ provider: id, model, ...e });
+      if (model) add({ provider: id, model, billing: source, ...e });
     }
     return out;
   }
 
-  /** Providers with a key whose adapter could be built. */
+  /**
+   * Who serves `role` (optionally only providers that `supports` a capability): the active source's candidates.
+   * For a capability the active source cannot serve at all, the other source's, when it has any (`borrowed`).
+   */
+  async function route(role: ModelRole, supports?: Supports, capability?: AiCapability): Promise<{ list: Candidate[]; src: Sources; borrowed: AiSource | null }> {
+    const src = await sources();
+    if (!src.active) return { list: [], src, borrowed: null };
+    const list = await candidates(role, supports, src.active);
+    if (list.length || !capability) return { list, src, borrowed: null };
+    const other = otherSource(src.active);
+    const alt = await candidates(role, supports, other);
+    if (!alt.length) return { list, src, borrowed: null };
+    tellOnce(`borrow:${capability}:${other}`, `${CAPABILITY_TEXT[capability]} is not available through ${SOURCE_TEXT[src.active]}; using ${SOURCE_TEXT[other]} for it`);
+    return { list: alt, src, borrowed: other };
+  }
+
+  /** Providers usable through the active source (with a key, or with the Replit integration). */
   async function providers(): Promise<ProviderId[]> {
-    const usable = await Promise.all(PROVIDER_IDS.map(clientFor));
+    const { active } = await sources();
+    if (!active) return [];
+    const usable = await Promise.all(PROVIDER_IDS.map((id) => clientFor(id, active)));
     return PROVIDER_IDS.filter((_, i) => usable[i] !== null);
   }
 
-  async function noProvider(what: string): Promise<NoProviderError> {
-    const keyed = await Promise.all(PROVIDER_IDS.map(keyInfo));
-    return keyed.some(Boolean) ? new NoProviderError(`None of the configured AI providers can ${what}`) : new NoProviderError();
+  async function noProvider(what: string, src?: Sources): Promise<NoProviderError> {
+    const { active, keyed, replit } = src ?? (await sources());
+    if (active === 'replit' && replit.length === 0) {
+      return new NoProviderError('Replit AI is selected, but the Replit AI integration is not available to this app: turn it on in Replit, or switch to your own API keys in Settings');
+    }
+    const configured = active === 'replit' ? replit : keyed;
+    return configured.length ? new NoProviderError(`None of the configured AI providers can ${what}`) : new NoProviderError();
   }
 
   async function spentToday(): Promise<number> {
@@ -251,10 +377,10 @@ export function createBrain(opts: BrainOptions): Brain {
     }
   }
 
-  async function record(meta: Omit<CallMeta, 'role'>, role: ModelRole, provider: ProviderId, model: string, usage: Usage): Promise<void> {
+  async function record(meta: Omit<CallMeta, 'role'>, role: ModelRole, provider: ProviderId, model: string, usage: Usage, billing: AiSource): Promise<void> {
     const { inputTokens, cachedInputTokens: cachedTokens, outputTokens, costUsd } = usage;
     try {
-      await repos.usage.add({ runId: meta.runId ?? null, campaignId: meta.campaignId ?? null, provider, model, role, inputTokens, cachedTokens, outputTokens, costUsd });
+      await repos.usage.add({ runId: meta.runId ?? null, campaignId: meta.campaignId ?? null, provider, model, role, inputTokens, cachedTokens, outputTokens, costUsd, billing });
     } catch (err) {
       log.error(`could not record model usage (${provider}/${model}, $${usage.costUsd})`, errorMessage(err));
     }
@@ -271,7 +397,7 @@ export function createBrain(opts: BrainOptions): Brain {
         return await run(c);
       } catch (raw) {
         if (raw instanceof LlmError && raw.billedUsage && charge) await charge(c, raw.billedUsage, raw.billedModel);
-        const err = redact(toLlmError(raw, c.provider, signal), c.key);
+        const err = redact(toLlmError(raw, c.provider, signal), c.scrub);
         if (!retry || !err.retryable || attempt >= RETRY_DELAYS_MS.length) throw err;
         const asked = err.retryAfterMs ?? 0;
         if (asked > MAX_RETRY_AFTER_MS) throw err;
@@ -303,13 +429,13 @@ export function createBrain(opts: BrainOptions): Brain {
       if (skip.has(c.provider)) continue;
       try {
         const value = await attemptWithRetries(c, signal, run, retry, charge);
-        lastErrors.delete(c.provider);
+        lastErrors.delete(slotOf(c.billing, c.provider));
         if (last) log.info(`answered by ${c.provider}/${c.model} after ${last.provider} failed`);
         return { value, via: c };
       } catch (raw) {
         const err = raw instanceof LlmError ? raw : toLlmError(raw, c.provider, signal);
         if (err.kind === 'aborted') throw err;
-        noteError(c.provider, err);
+        noteError(c.billing, c.provider, err);
         last = err;
         if (isUnknownModel(err)) {
           log.warn(`${c.provider}/${c.model} is not available (${truncate(err.message, 300)}); trying the next model`);
@@ -328,18 +454,19 @@ export function createBrain(opts: BrainOptions): Brain {
 
   async function call(meta: CallMeta, req: Omit<LlmRequest, 'model'>) {
     await checkBudget();
-    const list = await candidates(meta.role);
-    if (list.length === 0) throw await noProvider(`serve the "${meta.role}" role`);
+    // A web search is a capability: it may run through the other source when the active one has no search.
+    const { list, src } = req.webSearch ? await route(meta.role, hasSearch, 'search') : await route(meta.role);
+    if (list.length === 0) throw await noProvider(req.webSearch ? CAPABILITIES.search.what : `serve the "${meta.role}" role`, src);
     const charge: Charge = async (c, billed, served = c.model) => {
       const base = cleanUsage(billed);
-      await record(meta, meta.role, c.provider, served, { ...base, costUsd: estimateCost(PROVIDER_PRICING[c.provider], served, base) });
+      await record(meta, meta.role, c.provider, served, { ...base, costUsd: estimateCost(PROVIDER_PRICING[c.provider], served, base) }, c.billing);
     };
     const { value, via } = await runWithFallback(list, req.signal, (c) => c.client.call({ ...req, model: c.model }), true, charge);
     const model = value.model || via.model;
     const base = cleanUsage(value.usage);
     const usage = { ...base, costUsd: estimateCost(PROVIDER_PRICING[via.provider], model, base) };
-    await record(meta, meta.role, via.provider, model, usage);
-    return { ...value, model, usage, provider: via.provider };
+    await record(meta, meta.role, via.provider, model, usage, via.billing);
+    return { ...value, model, usage, provider: via.provider, billing: via.billing };
   }
 
   async function json<T>(meta: CallMeta, req: Omit<LlmRequest, 'model' | 'json' | 'tools' | 'requireTool'>, schema: ZodType<T>): Promise<T> {
@@ -368,32 +495,83 @@ export function createBrain(opts: BrainOptions): Brain {
   ): Promise<T> {
     await checkBudget();
     const { role, supports, what } = CAPABILITIES[cap];
-    const list = await candidates(role, supports);
-    if (list.length === 0) throw await noProvider(what);
+    const { list, src } = await route(role, supports, cap);
+    if (list.length === 0) throw await noProvider(what, src);
     // A failed run that was already billed (e.g. deep research cancelled at its deadline) still counts.
     const charge: Charge = async (c, billed, served = c.model) => {
       const base = cleanUsage(billed);
-      await record(meta, role, c.provider, served, { ...base, costUsd: price(PROVIDER_PRICING[c.provider], served, base) });
+      await record(meta, role, c.provider, served, { ...base, costUsd: price(PROVIDER_PRICING[c.provider], served, base) }, c.billing);
     };
     const { value, via } = await runWithFallback(list, signal, (c) => run(c) ?? unsupported(c, what), retry, charge);
     const model = value.model || via.model;
     const base = cleanUsage(value.usage);
     const usage = { ...base, costUsd: price(PROVIDER_PRICING[via.provider], model, base) };
-    await record(meta, role, via.provider, model, usage);
+    await record(meta, role, via.provider, model, usage, via.billing);
     return { ...value, model, usage };
   }
 
-  async function statusOf(id: ProviderId): Promise<ProviderStatus> {
+  async function statusOf(id: ProviderId, src?: Sources): Promise<ProviderStatus> {
     const k = await keyInfo(id);
+    const { active } = src ?? (await sources());
+    const replitAvailable = replitEndpoint(id) !== null;
     return {
       id,
       label: PROVIDER_LABELS[id],
       configured: k !== null,
       source: k?.source ?? null,
       keyHint: k ? keyHint(k.key) : null,
-      lastError: lastErrors.get(id) ?? null,
+      lastError: lastErrors.get(slotOf('keys', id)) ?? null,
       defaults: { ...PROVIDER_DEFAULTS[id] },
       preference: preferenceOf(id),
+      replit: {
+        available: replitAvailable,
+        defaults: { ...REPLIT_DEFAULTS[id] },
+        preference: replitPreferenceOf(id),
+        capabilities: [...REPLIT_CAPABILITIES[id]],
+        lastError: lastErrors.get(slotOf('replit', id)) ?? null,
+      },
+      activeSource: active === 'keys' && k ? 'keys' : active === 'replit' && replitAvailable ? 'replit' : null,
+    };
+  }
+
+  async function aiStatus(): Promise<AiStatus> {
+    const src = await sources();
+    const borrowed: Partial<Record<AiCapability, AiSource>> = {};
+    const unavailable: AiCapability[] = [];
+    const notes: string[] = [];
+    if (src.active === 'replit') {
+      notes.push(
+        src.replit.length
+          ? "The AI runs through Replit AI Integrations: Replit bills the usage to your Replit credits at the providers' prices."
+          : 'Replit AI is selected, but the Replit AI integration is not available to this app. Turn it on in Replit, or switch to your own API keys.',
+      );
+    } else if (src.active === 'keys' && src.keyed.length === 0) {
+      notes.push('Your own API keys are selected, but no key is saved yet. Add a key, or switch to Replit AI.');
+    }
+    for (const cap of AI_CAPABILITIES) {
+      const { role, supports } = CAPABILITIES[cap];
+      const r = await route(role, supports, cap);
+      if (r.borrowed) {
+        borrowed[cap] = r.borrowed;
+        notes.push(`${CAPABILITY_TEXT[cap]} is not available through ${SOURCE_TEXT[src.active!]}, so it uses ${SOURCE_TEXT[r.borrowed]}.`);
+      } else if (!r.list.length && src.active) {
+        unavailable.push(cap);
+      }
+    }
+    if (src.active && unavailable.length) {
+      // Later items start lower-case mid-sentence; "YouTube" keeps its capital.
+      const names = unavailable.map((c, i) => (i === 0 ? CAPABILITY_TEXT[c] : CAPABILITY_TEXT[c].replace(/^(Web|Image|Deep)\b/, (w) => w.toLowerCase())));
+      const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+      notes.push(`${list} ${unavailable.length === 1 ? 'is' : 'are'} not available with the AI configured now.`);
+    }
+    return {
+      chosen: src.chosen,
+      active: src.active,
+      replit: { available: src.replit.length > 0, providers: src.replit, onReplit: config.isReplit },
+      keys: { providers: src.keyed },
+      borrowed,
+      unavailable,
+      notes,
     };
   }
 
@@ -403,19 +581,21 @@ export function createBrain(opts: BrainOptions): Brain {
     invalidate,
     call,
     json,
+    aiStatus,
 
     async status() {
-      return Promise.all(PROVIDER_IDS.map(statusOf));
+      const src = await sources();
+      return Promise.all(PROVIDER_IDS.map((id) => statusOf(id, src)));
     },
 
     async resolve(role): Promise<ModelChoice | null> {
-      const [first] = await candidates(role);
+      const [first] = (await route(role)).list;
       return first ? { provider: first.provider, model: first.model } : null;
     },
 
     async can(cap) {
       const { role, supports } = CAPABILITIES[cap];
-      return (await candidates(role, supports)).length > 0;
+      return (await route(role, supports, cap)).list.length > 0;
     },
 
     async search(meta, query, opts = {}) {
@@ -453,14 +633,14 @@ export function createBrain(opts: BrainOptions): Brain {
         await withTimeout(client.validate(), KEY_CHECK_TIMEOUT_MS, `${label} key check`);
       } catch (err) {
         const e = err instanceof LlmError ? err : new LlmError(id, /timed out/i.test(errorMessage(err)) ? 'network' : 'unknown', errorMessage(err));
-        const safe = redact(e, key);
+        const safe = redact(e, keyScrubber(key));
         log.warn(`${label} did not accept the new key: ${safe.message}`);
         throw safe;
       }
       await repos.secrets.set(secretName(id), key);
-      lastErrors.delete(id);
+      lastErrors.delete(slotOf('keys', id));
       invalidate();
-      clients.set(id, { key, client });
+      clients.set(slotOf('keys', id), { key, client });
       log.info(`${label} key saved`);
       return statusOf(id);
     },
@@ -468,43 +648,44 @@ export function createBrain(opts: BrainOptions): Brain {
     async removeKey(id) {
       assertProvider(id);
       await repos.secrets.delete(secretName(id));
-      lastErrors.delete(id);
+      lastErrors.delete(slotOf('keys', id));
       invalidate();
       log.info(`${PROVIDER_LABELS[id]} key removed`);
       return statusOf(id);
     },
 
-    async models(id) {
+    async models(id, source = 'keys') {
       assertProvider(id);
-      const e = await clientFor(id);
+      const slot = slotOf(source, id);
+      const e = await clientFor(id, source);
       if (!e) {
-        if (!(await keyInfo(id))) return [];
-        throw new LlmError(id, 'unknown', lastErrors.get(id) ?? `${PROVIDER_LABELS[id]} could not be initialised`);
+        if (source === 'replit' ? !replitEndpoint(id) : !(await keyInfo(id))) return [];
+        throw new LlmError(id, 'unknown', lastErrors.get(slot) ?? `${PROVIDER_LABELS[id]} could not be initialised`);
       }
-      const cached = modelCache.get(id);
+      const cached = modelCache.get(slot);
       const known = cached && cached.key === e.key ? cached : null;
       if (known && Date.now() - known.at < MODELS_TTL_MS) return [...known.list];
-      let load = modelLoads.get(id);
+      let load = modelLoads.get(slot);
       if (!load || load.key !== e.key) {
         const gen = generation;
         const promise = Promise.resolve()
           .then(() => e.client.listModels())
           .then((list) => {
-            if (gen === generation) modelCache.set(id, { key: e.key, at: Date.now(), list });
+            if (gen === generation) modelCache.set(slot, { key: e.key, at: Date.now(), list });
             return list;
           });
         load = { key: e.key, promise };
-        modelLoads.set(id, load);
+        modelLoads.set(slot, load);
         const settle = () => {
-          if (modelLoads.get(id)?.promise === promise) modelLoads.delete(id);
+          if (modelLoads.get(slot)?.promise === promise) modelLoads.delete(slot);
         };
         promise.then(settle, settle);
       }
       try {
         return [...(await load.promise)];
       } catch (err) {
-        const le = redact(toLlmError(err, id), e.key);
-        noteError(id, le);
+        const le = redact(toLlmError(err, id), e.scrub);
+        noteError(source, id, le);
         if (known) {
           log.warn(`${PROVIDER_LABELS[id]} model list refresh failed (${le.message}); using the cached list`);
           return [...known.list];

@@ -60,6 +60,7 @@ export async function createTestBase(overrides: Partial<Config> = {}): Promise<T
     publicBaseUrl: 'http://localhost:5000',
     agentAutostart: false,
     envKeys: { anthropic: null, openai: null, google: null },
+    replitAi: {},
     ...overrides,
   });
   const db = await openDb(config, { memory: !scratch });

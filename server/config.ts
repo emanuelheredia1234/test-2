@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ProviderId } from '../shared/types';
+import { detectReplitAi, type ReplitEndpoint } from './llm/replit';
 
 /**
  * Static process configuration, read once from the environment at boot.
@@ -14,9 +16,10 @@ import { fileURLToPath } from 'node:url';
  *   ADMIN_PASSWORD       dashboard password. Without it the first visitor must enter the one-time setup code from the log.
  *   APP_SECRET           master secret used to encrypt API keys, account passwords and the browser login state
  *   ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY (or GOOGLE_API_KEY)   provider keys (can also be entered in the UI)
+ *   AI_INTEGRATIONS_<ANTHROPIC|OPENAI|GEMINI>_API_KEY + _BASE_URL   Replit AI Integrations (set by Replit when the owner
+ *                        approves it); the AI can then be billed to Replit credits instead (see server/llm/replit.ts)
  *   PUBLIC_BASE_URL      externally reachable origin, e.g. https://sell.example.com (auto-detected on Replit)
- *   CHROMIUM_PATH        Chromium/Chrome executable (auto-detected when unset; "bundled" forces the browser that
- *                        ships with the app, which is also the fallback when the machine has none)
+ *   CHROMIUM_PATH        Chromium/Chrome executable (auto-detected when unset)
  *   BROWSER_CDP_URL      connect to a remote browser over CDP instead of launching a local one
  *   BROWSER_HEADLESS     "false" to launch a headed browser (needs a display); default true
  *   APP_NAME             display name (default "Rainmaker")
@@ -41,6 +44,8 @@ export interface Config {
   adminPassword: string | null;
   appSecret: string | null;
   envKeys: { anthropic: string | null; openai: string | null; google: string | null };
+  /** Replit AI Integrations present in the environment, per provider (credentials: never log or return them). */
+  replitAi: Partial<Record<ProviderId, ReplitEndpoint>>;
   /** Origin configured through PUBLIC_BASE_URL or detected from Replit's environment; null when unknown. */
   publicBaseUrl: string | null;
   chromiumPath: string | null;
@@ -129,6 +134,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
       openai: env('OPENAI_API_KEY'),
       google: env('GEMINI_API_KEY') ?? env('GOOGLE_API_KEY') ?? env('GOOGLE_GENERATIVE_AI_API_KEY'),
     },
+    replitAi: detectReplitAi(process.env),
     publicBaseUrl: detectPublicBaseUrl(port),
     chromiumPath: env('CHROMIUM_PATH') ?? env('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'),
     browserCdpUrl: env('BROWSER_CDP_URL'),

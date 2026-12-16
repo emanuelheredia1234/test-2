@@ -1,13 +1,11 @@
 import { TriangleAlert } from 'lucide-react';
 import { useAppState } from '../../lib/appState';
+import { healthWarnings } from '../../lib/health';
 
 /** Configuration problems from /api/state (storage not durable, no Chromium…) as a quiet card. */
 export function HealthNotes() {
   const { state } = useAppState();
-  const notes = [...state.warnings];
-  if (!state.storage.durable && !notes.some((w) => /durable|ephemeral|storage/i.test(w))) {
-    notes.push('Data is stored on a temporary disk and will be lost when the app is redeployed.');
-  }
+  const notes = healthWarnings(state);
   if (!notes.length) return null;
   return (
     <section aria-labelledby="health-title" className="rounded-card border border-warn/35 bg-warn-soft p-4">

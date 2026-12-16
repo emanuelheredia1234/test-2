@@ -11,10 +11,20 @@ import type {
   ResponseUsage,
   Tool,
 } from 'openai/resources/responses/responses';
+import type {
+  ChatCompletion,
+  ChatCompletionContentPart,
+  ChatCompletionCreateParamsNonStreaming,
+  ChatCompletionMessageParam,
+  ChatCompletionTool,
+} from 'openai/resources/chat/completions';
+import type { ImageGenerateParamsNonStreaming } from 'openai/resources/images';
 import type { ModelInfo, ModelRole } from '../../shared/types';
 import { createLogger } from '../util/log';
 import { errorMessage, hostOf, isAbortError, isPlainObject, newId, sleep, truncate } from '../util/misc';
+import { createDegrader, type OptionalFeature } from './degrade';
 import type { ProviderPricing } from './pricing';
+import { REPLIT_CAPABILITIES, REPLIT_DEFAULTS, replitModelInfos, scrubGateway } from './replit';
 import { retryAfterFromHeaders } from './retry-after';
 import {
   LlmError,
@@ -70,13 +80,18 @@ export const OPENAI_PRICING: ProviderPricing = {
     'gpt-5.1': { input: 1.25, output: 10, cachedInput: 0.125 },
     'gpt-4.1': { input: 2, output: 8, cachedInput: 0.5 },
     'gpt-4.1-mini': { input: 0.4, output: 1.6, cachedInput: 0.1 },
+    // Older models Replit still offers; OpenAI's public list prices (2025), not in the 2026-12 price page.
+    'gpt-4.1-nano': { input: 0.1, output: 0.4, cachedInput: 0.025 },
+    o3: { input: 2, output: 8, cachedInput: 0.5 },
+    'o3-mini': { input: 1.1, output: 4.4, cachedInput: 0.55 },
+    'o4-mini': { input: 1.1, output: 4.4, cachedInput: 0.275 },
     'gpt-4o': { input: 2.5, output: 10, cachedInput: 1.25 },
     'gpt-4o-mini': { input: 0.15, output: 0.6, cachedInput: 0.075 },
     'chat-latest': { input: 5, output: 30, cachedInput: 0.5 },
   },
   fallback: { input: 10, output: 50, cachedInput: 1, cacheWrite: 12.5 },
   // Image output is $30 per 1M tokens; a high-quality ~1.5 MP image is a few thousand tokens.
-  image: { 'gpt-image-2': 0.25 },
+  image: { 'gpt-image-2': 0.25, 'gpt-image-1': 0.25 },
   imageFallback: 0.25,
   deepResearchFlat: 3,
 };
@@ -479,21 +494,145 @@ function toModelInfos(models: OpenAI.Models.Model[], now: number): ModelInfo[] {
 }
 
 
-export const createOpenAIProvider: ProviderFactory = (apiKey) => {
+// ───────────────────────────────────────────────────────────── gateway (Replit AI Integrations)
+
+/** Optional parts of a Responses request that a gateway may not accept (see server/llm/degrade.ts). */
+const RESPONSES_FEATURES: OptionalFeature<ResponseCreateParamsNonStreaming>[] = [
+  {
+    id: 'cache',
+    label: 'prompt-cache settings',
+    present: (b) => b.prompt_cache_options !== undefined || b.prompt_cache_key !== undefined || JSON.stringify(b.input).includes('prompt_cache_breakpoint'),
+    strip: ({ prompt_cache_options: _o, prompt_cache_key: _k, ...rest }) => ({
+      ...rest,
+      input: Array.isArray(rest.input)
+        ? rest.input.map((item) =>
+            isPlainObject(item) && Array.isArray(item.content)
+              ? ({ ...item, content: item.content.map((c) => (isPlainObject(c) && 'prompt_cache_breakpoint' in c ? (({ prompt_cache_breakpoint: _, ...t }) => t)(c) : c)) } as ResponseInputItem)
+              : item,
+          )
+        : rest.input,
+    }),
+    blame: /prompt_cache/i,
+  },
+  { id: 'sources', label: 'the search-sources include', present: (b) => Boolean(b.include?.length), strip: ({ include: _, ...rest }) => rest, blame: /\binclude\b|action\.sources/i },
+  { id: 'store', label: 'the store flag', present: (b) => b.store !== undefined, strip: ({ store: _, ...rest }) => rest, blame: /\bstore\b/i },
+];
+
+const CHAT_FEATURES: OptionalFeature<ChatCompletionCreateParamsNonStreaming>[] = [
+  {
+    id: 'effort',
+    label: 'the reasoning effort',
+    present: (b) => b.reasoning_effort !== undefined,
+    strip: ({ reasoning_effort: _, ...rest }) => rest,
+    blame: /reasoning_effort/i,
+  },
+  {
+    id: 'max-completion',
+    label: 'max_completion_tokens (max_tokens instead)',
+    present: (b) => b.max_completion_tokens !== undefined,
+    strip: ({ max_completion_tokens: max, ...rest }) => ({ ...rest, max_tokens: max }),
+    blame: /max_completion_tokens/i,
+  },
+];
+
+const IMAGE_FEATURES: OptionalFeature<ImageGenerateParamsNonStreaming>[] = [
+  { id: 'quality', label: 'the image quality setting', present: (b) => b.quality !== undefined, strip: ({ quality: _, ...rest }) => rest, blame: /\bquality\b/i },
+  { id: 'format', label: 'the image output format', present: (b) => b.output_format !== undefined, strip: ({ output_format: _, ...rest }) => rest, blame: /output_format/i },
+  { id: 'size', label: 'the image size', present: (b) => b.size !== undefined, strip: ({ size: _, ...rest }) => rest, blame: /\bsize\b/i },
+];
+
+/** Chat Completions version of a request, for gateways without the Responses API (no web search there). */
+function buildChatRequest(req: LlmRequest): ChatCompletionCreateParamsNonStreaming {
+  if (req.webSearch) throw new LlmError('openai', 'invalid_request', 'OpenAI: web search needs the Responses API, which this gateway does not offer');
+  const reasoning = isReasoningModel(req.model);
+  const effort = req.effort ?? 'medium';
+  const wanted = Math.max(16, Math.floor(req.maxOutputTokens ?? DEFAULT_MAX_OUTPUT));
+  const messages: ChatCompletionMessageParam[] = [];
+  if (req.system.trim()) messages.push({ role: 'system', content: req.system });
+  const content: ChatCompletionContentPart[] = (req.stable ?? []).filter((t) => t.length > 0).map((text) => ({ type: 'text', text }));
+  for (const part of req.parts) {
+    if (part.type === 'text') {
+      if (part.text) content.push({ type: 'text', text: part.text });
+    } else {
+      content.push({ type: 'image_url', image_url: { url: `data:${part.mime};base64,${part.data}`, detail: 'auto' } });
+    }
+  }
+  if (req.json && !mentionsJson(req)) content.push({ type: 'text', text: JSON_HINT });
+  if (content.length === 0) throw new LlmError('openai', 'invalid_request', 'OpenAI: the request has no content');
+  messages.push({ role: 'user', content });
+  const body: ChatCompletionCreateParamsNonStreaming = {
+    model: req.model,
+    messages,
+    max_completion_tokens: Math.min(maxOutputLimit(req.model), wanted + (reasoning ? REASONING_HEADROOM[effort] : 0)),
+  };
+  if (reasoning) body.reasoning_effort = effort;
+  const tools: ChatCompletionTool[] = (req.tools ?? []).map((spec) => {
+    const fn = toFunctionTool(spec);
+    return { type: 'function', function: { name: fn.name, description: fn.description ?? '', parameters: fn.parameters ?? {}, strict: fn.strict ?? false } };
+  });
+  if (tools.length) body.tools = tools;
+  if (req.requireTool && req.tools?.length) body.tool_choice = 'required';
+  if (req.json) body.response_format = { type: 'json_object' };
+  return body;
+}
+
+function parseChat(res: ChatCompletion, requested: string): LlmResponse {
+  const model = res.model || requested;
+  const choice = res.choices?.[0];
+  const msg = choice?.message;
+  const text = (msg?.content ?? '').trim();
+  const refusal = (msg?.refusal ?? '').trim();
+  const toolCalls: ToolCall[] = [];
+  for (const tc of msg?.tool_calls ?? []) {
+    if (tc.type === 'function') toolCalls.push({ id: tc.id || newId('call'), name: tc.function.name, args: parseArgs(tc.function.arguments, tc.function.name) });
+  }
+  const reason = choice?.finish_reason;
+  if (reason === 'length') toolCalls.length = 0; // arguments cut off mid-way
+  const stop: StopReason =
+    reason === 'content_filter' ? 'blocked' : reason === 'length' ? 'max_tokens' : toolCalls.length ? 'tool_calls' : !text && refusal ? 'refusal' : reason === 'stop' || reason === 'tool_calls' ? 'end' : 'other';
+  const u = res.usage;
+  const usage: Usage = {
+    inputTokens: u?.prompt_tokens ?? 0,
+    cachedInputTokens: u?.prompt_tokens_details?.cached_tokens ?? 0,
+    cacheWriteTokens: 0,
+    outputTokens: u?.completion_tokens ?? 0,
+    costUsd: 0,
+  };
+  return { text: text || refusal, toolCalls, stop, model, usage, citations: [] };
+}
+
+/** The gateway has no route for the Responses API (a 404/405/501 that is not about the model). */
+class ResponsesMissing extends Error {}
+
+function routeMissing(err: unknown): boolean {
+  if (!(err instanceof APIError) || (err.status !== 404 && err.status !== 405 && err.status !== 501)) return false;
+  return err.code !== 'model_not_found' && !/\bmodels?\b/i.test(err.message);
+}
+
+export const createOpenAIProvider: ProviderFactory = (apiKey, endpoint) => {
   const key = apiKey.trim();
+  const replit = endpoint?.profile === 'replit';
+  const scrubbed = (m: string) => (endpoint ? scrubGateway(m, { apiKey: key, baseUrl: endpoint.baseUrl }) : m);
+  const gateway = endpoint ? createDegrader('openai', RESPONSES_FEATURES, log, scrubbed) : null;
+  const chatGateway = endpoint ? createDegrader('openai', CHAT_FEATURES, log, scrubbed) : null;
+  const imageGateway = endpoint ? createDegrader('openai', IMAGE_FEATURES, log, scrubbed) : null;
+  /** Gateway facts learned at run time (no Responses API, no model listing), for the self-check. */
+  const notes = new Set<string>();
+  let responsesApi = true;
   let sdk: OpenAI | null = null;
   const client = (): OpenAI => {
     if (!key) throw new LlmError('openai', 'auth', 'No OpenAI API key is configured');
     // The brain retries and falls back itself, so the SDK must not retry on its own.
     sdk ??= new OpenAI({
       apiKey: key,
+      ...(endpoint ? { baseURL: endpoint.baseUrl } : {}),
       adminAPIKey: null,
       timeout: REQUEST_TIMEOUT_MS,
       maxRetries: 0,
       logLevel: 'warn',
       logger: {
-        error: (msg: string) => log.error(clean(msg)),
-        warn: (msg: string) => log.warn(clean(msg)),
+        error: (msg: string) => log.error(clean(scrubbed(msg))),
+        warn: (msg: string) => log.warn(clean(scrubbed(msg))),
         info: () => undefined,
         debug: () => undefined,
       },
@@ -501,12 +640,47 @@ export const createOpenAIProvider: ProviderFactory = (apiKey) => {
     return sdk;
   };
 
+  /** Converts SDK errors for the degrader, but leaves safety stops and a missing route recognisable. */
+  async function gatewayRun<R>(send: () => Promise<R>, signal: AbortSignal | undefined, route: 'responses' | 'other'): Promise<R> {
+    try {
+      return await send();
+    } catch (err) {
+      if (policyCode(err)) throw err;
+      if (route === 'responses' && routeMissing(err)) throw new ResponsesMissing(clean(scrubbed(errorMessage(err))));
+      throw toLlmError(err, signal);
+    }
+  }
+
+  async function chatCall(req: LlmRequest): Promise<LlmResponse> {
+    const body = buildChatRequest(req);
+    try {
+      const res = await chatGateway!.send(body, (b) => gatewayRun(() => client().chat.completions.create(b, { signal: req.signal }), req.signal, 'other'));
+      return parseChat(res, req.model);
+    } catch (err) {
+      const code = policyCode(err);
+      if (code) {
+        log.warn(`${req.model}: request stopped by the safety system (${code})`);
+        return blocked(req.model);
+      }
+      throw toLlmError(err, req.signal);
+    }
+  }
+
   async function call(req: LlmRequest): Promise<LlmResponse> {
+    if (gateway && !responsesApi) return chatCall(req);
     const body = buildRequest(req);
     try {
-      const res = await client().responses.create(body, { signal: req.signal });
+      const res = gateway
+        ? await gateway.send(body, (b) => gatewayRun(() => client().responses.create(b, { signal: req.signal }), req.signal, 'responses'))
+        : await client().responses.create(body, { signal: req.signal });
       return parseResponse(res, req.model);
     } catch (err) {
+      if (err instanceof ResponsesMissing) {
+        responsesApi = false;
+        notes.add('the Responses API (using Chat Completions)');
+        log.warn(`the gateway has no Responses API (${truncate(err.message, 300)}); using Chat Completions from now on`);
+        return chatCall(req);
+      }
       const code = policyCode(err);
       if (code) {
         log.warn(`${req.model}: request stopped by the safety system (${code})`);
@@ -522,7 +696,12 @@ export const createOpenAIProvider: ProviderFactory = (apiKey) => {
       for await (const m of client().models.list()) all.push(m);
       return toModelInfos(all, Date.now());
     } catch (err) {
-      throw toLlmError(err);
+      const e = toLlmError(err);
+      if (!replit || e.kind === 'aborted') throw e;
+      // Model listing through Replit is not documented: fall back to the models Replit publishes.
+      if (!notes.has('model listing')) log.warn(`the gateway did not list models (${truncate(scrubbed(e.message), 300)}); using Replit's published list`);
+      notes.add('model listing');
+      return replitModelInfos('openai');
     }
   }
 
@@ -539,10 +718,10 @@ export const createOpenAIProvider: ProviderFactory = (apiKey) => {
     if (!prompt) throw new LlmError('openai', 'invalid_request', 'OpenAI: the image prompt is empty');
     if (prompt.length > 32_000) throw new LlmError('openai', 'invalid_request', 'OpenAI: the image prompt is longer than 32,000 characters');
     try {
-      const res = await client().images.generate(
-        { model: req.model, prompt, n: 1, size: IMAGE_SIZES[req.aspectRatio ?? '1:1'], quality: 'high', output_format: 'png' },
-        { signal: req.signal },
-      );
+      const params: ImageGenerateParamsNonStreaming = { model: req.model, prompt, n: 1, size: IMAGE_SIZES[req.aspectRatio ?? '1:1'] as ImageGenerateParamsNonStreaming['size'], quality: 'high', output_format: 'png' };
+      const res = imageGateway
+        ? await imageGateway.send(params, (b) => gatewayRun(() => client().images.generate(b, { signal: req.signal }), req.signal, 'other'))
+        : await client().images.generate(params, { signal: req.signal });
       const b64 = res.data?.[0]?.b64_json;
       if (!b64) throw new LlmError('openai', 'unknown', 'OpenAI returned no image data');
       const format = res.output_format ?? 'png';
@@ -645,13 +824,23 @@ export const createOpenAIProvider: ProviderFactory = (apiKey) => {
     return { report: text, citations: collectCitations(res.output), usage: toUsage(res.usage), model: res.model || req.model };
   }
 
-  return {
+  const provider: LlmProvider = {
     id: 'openai',
     call,
     listModels,
     validate,
-    defaults: () => ({ ...OPENAI_DEFAULTS }),
+    defaults: () => ({ ...(replit ? REPLIT_DEFAULTS.openai : OPENAI_DEFAULTS) }),
     generateImage,
     deepResearch,
-  } satisfies LlmProvider;
+  };
+  if (!endpoint) return provider;
+  const offers = (cap: 'search' | 'image' | 'deepResearch') => !replit || endpoint.probe === true || REPLIT_CAPABILITIES.openai.includes(cap);
+  const out: LlmProvider = {
+    ...provider,
+    webSearch: offers('search'),
+    degraded: () => [...(gateway?.dropped() ?? []), ...(chatGateway?.dropped() ?? []), ...(imageGateway?.dropped() ?? []), ...notes],
+  };
+  if (!offers('image')) delete out.generateImage;
+  if (!offers('deepResearch')) delete out.deepResearch;
+  return out;
 };

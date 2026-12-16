@@ -21,11 +21,14 @@ export function ProviderKeyCard({
   provider,
   onChange,
   recommended,
+  note,
   footer,
 }: {
   provider: ProviderStatus;
   onChange: (next: ProviderStatus) => void;
   recommended?: boolean;
+  /** One line about how this provider is used now (Settings: which source pays). */
+  note?: string;
   /** Extra content at the bottom of the card (Settings adds a key test there). */
   footer?: ReactNode;
 }) {
@@ -69,6 +72,7 @@ export function ProviderKeyCard({
           <div>
             <p className="font-semibold leading-tight">{provider.label}</p>
             {recommended ? <p className="text-xs text-ink-3">Recommended for driving the browser</p> : null}
+            {note ? <p className="text-xs text-ink-2">{note}</p> : null}
           </div>
         </div>
         {provider.configured ? (
@@ -97,6 +101,7 @@ export function ProviderKeyCard({
               <PasswordInput
                 id={inputId}
                 name={`${provider.id}-api-key`}
+                secretName="API key"
                 autoComplete="off"
                 placeholder="Paste your key"
                 value={key}

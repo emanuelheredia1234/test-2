@@ -1,5 +1,5 @@
 import type { ZodType } from 'zod';
-import type { ModelChoice, ModelInfo, ModelRole, ProviderId, ProviderStatus } from '../../shared/types';
+import type { AiCapability, AiSource, AiStatus, ModelChoice, ModelInfo, ModelRole, ProviderId, ProviderStatus } from '../../shared/types';
 
 /**
  * Provider-neutral model interface.
@@ -201,6 +201,13 @@ export class LlmError extends Error {
 
 export interface LlmProvider {
   readonly id: ProviderId;
+  /**
+   * false when the provider's built-in web search cannot be used here (e.g. not offered through a gateway); the
+   * brain then routes searches elsewhere. Missing = available.
+   */
+  readonly webSearch?: boolean;
+  /** Optional request features a gateway rejected and that are no longer sent (reported by the self-check). */
+  degraded?(): string[];
   call(req: LlmRequest): Promise<LlmResponse>;
   /** Models usable for chat/tool calling (and image models flagged with `image: true`), best first. */
   listModels(): Promise<ModelInfo[]>;
@@ -215,7 +222,22 @@ export interface LlmProvider {
   deepResearch?(req: DeepResearchRequest & { model: string }): Promise<DeepResearchResult>;
 }
 
-export type ProviderFactory = (apiKey: string) => LlmProvider;
+/**
+ * Where an adapter sends its requests instead of the vendor's public API: an API-compatible gateway such as Replit AI
+ * Integrations. Optional features the gateway rejects (beta headers, cache markers, ...) are dropped once and not
+ * sent again (see server/llm/degrade.ts). Without an endpoint an adapter talks to the vendor exactly as before.
+ */
+export interface ProviderEndpoint {
+  baseUrl: string;
+  /** 'replit': Replit's model catalogue and defaults, and only the capabilities Replit documents (server/llm/replit.ts). */
+  profile?: 'replit';
+  /** Google only: the API version path segment ('' = none). Default ''. */
+  apiVersion?: string;
+  /** Offer every capability, including ones the profile does not document (the live self-check's --probe). */
+  probe?: boolean;
+}
+
+export type ProviderFactory = (apiKey: string, endpoint?: ProviderEndpoint) => LlmProvider;
 
 /** Attribution for usage accounting. */
 export interface CallMeta {
@@ -224,20 +246,25 @@ export interface CallMeta {
   runId?: string | null;
 }
 
-export type Capability = 'search' | 'image' | 'video' | 'deepResearch';
+export type Capability = AiCapability;
 
 /**
  * The "brain": resolves which provider/model serves a role, enforces the daily budget, records usage,
  * retries transient errors and falls back to another configured provider when one is down or unauthorised.
  */
 export interface Brain {
-  /** Providers that currently have a usable key (stored in the app or supplied by an env secret). */
+  /**
+   * Providers usable through the active source: with own keys, those with a key (stored in the app or supplied by an
+   * env secret); with Replit AI, those whose integration is present.
+   */
   providers(): Promise<ProviderId[]>;
   status(): Promise<ProviderStatus[]>;
   /** The provider/model `role` resolves to right now, or null when nothing can serve it. */
   resolve(role: ModelRole): Promise<ModelChoice | null>;
-  /** Throws BudgetExceededError / NoProviderError / LlmError. */
-  call(meta: CallMeta, req: Omit<LlmRequest, 'model'>): Promise<LlmResponse & { provider: ProviderId }>;
+  /** Throws BudgetExceededError / NoProviderError / LlmError. `billing` says who paid for the call. */
+  call(meta: CallMeta, req: Omit<LlmRequest, 'model'>): Promise<LlmResponse & { provider: ProviderId; billing?: AiSource }>;
+  /** Which source (own keys or Replit credits) pays for the AI now, and what that means for each capability. */
+  aiStatus(): Promise<AiStatus>;
   /** Text call that must return JSON matching `schema`; validates and retries once with the validation error. */
   json<T>(meta: CallMeta, req: Omit<LlmRequest, 'model' | 'json' | 'tools' | 'requireTool'>, schema: ZodType<T>): Promise<T>;
   can(capability: Capability): Promise<boolean>;
@@ -249,7 +276,8 @@ export interface Brain {
   /** Validate and store a key (encrypted). Throws LlmError('auth') when the provider rejects it. */
   setKey(provider: ProviderId, apiKey: string): Promise<ProviderStatus>;
   removeKey(provider: ProviderId): Promise<ProviderStatus>;
-  models(provider: ProviderId): Promise<ModelInfo[]>;
+  /** Models of the owner's key (default) or, with source 'replit', the models offered through Replit. */
+  models(provider: ProviderId, source?: AiSource): Promise<ModelInfo[]>;
   /** Model spend so far in the current UTC day, USD. */
   spentToday(): Promise<number>;
   /** Drop cached clients/model lists after keys or settings changed. */

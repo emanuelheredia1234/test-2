@@ -3,8 +3,8 @@ import { forwardRef, useState, type InputHTMLAttributes } from 'react';
 import { TextInput } from './Field';
 
 /** Password field with a show/hide toggle (44 px), never autocapitalised or corrected. */
-export const PasswordInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>>(
-  function PasswordInput(props, ref) {
+export const PasswordInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & { secretName?: string }>(
+  function PasswordInput({ secretName = 'password', ...props }, ref) {
     const [shown, setShown] = useState(false);
     return (
       <div className="relative">
@@ -20,7 +20,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttribut
         <button
           type="button"
           onClick={() => setShown((s) => !s)}
-          aria-label={shown ? 'Hide password' : 'Show password'}
+          aria-label={`${shown ? 'Hide' : 'Show'} ${secretName}`}
           aria-pressed={shown}
           className="absolute inset-y-0 right-0 grid w-11 place-items-center rounded-r-control text-ink-3 hover:text-ink"
         >

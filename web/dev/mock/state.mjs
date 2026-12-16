@@ -2,11 +2,13 @@
 import { FakeBrowser } from './browser.mjs';
 import * as fx from './fixtures.mjs';
 
-export const SCENARIOS = ['ready', 'fresh', 'login'];
+// 'replit': a set-up app on Replit with Replit AI Integrations, running on Replit credits (an own Anthropic key is
+// saved too). 'replit-fresh': the first run on Replit with the integration available and no key.
+export const SCENARIOS = ['ready', 'fresh', 'login', 'replit', 'replit-fresh'];
 
 const DEFAULT_SETTINGS = {
   autonomy: 'full', dailyBudgetUsd: 10, spendAllowanceUsd: 0, maxStepsPerTask: 40, idleSeconds: 20, effort: 'medium',
-  models: {}, business: { ownerName: '', businessName: '', email: '', phone: '', website: '', address: '', notes: '' },
+  models: {}, aiSource: null, replitModels: {}, business: { ownerName: '', businessName: '', email: '', phone: '', website: '', address: '', notes: '' },
   blockedDomains: [], learning: { enabled: true, everyHours: 24 }, review: { everyHours: 24 }, notifyWebhookUrl: null,
   browser: { width: 1280, height: 800, cdpUrl: null },
 };
@@ -24,8 +26,28 @@ const ROLE_PREFERENCE = {
   research: ['google', 'anthropic', 'openai'],
   image: ['google', 'openai'],
 };
-const preferenceOf = (id) =>
-  Object.fromEntries(Object.entries(ROLE_PREFERENCE).flatMap(([role, order]) => (order.includes(id) ? [[role, order.indexOf(id)]] : [])));
+const preferenceOf = (id, table = ROLE_PREFERENCE) =>
+  Object.fromEntries(Object.entries(table).flatMap(([role, order]) => (order.includes(id) ? [[role, order.indexOf(id)]] : [])));
+
+/** As server/llm/replit.ts: Replit's defaults, order per role, documented capabilities and catalogue. */
+export const REPLIT = {
+  defaults: {
+    anthropic: { agent: 'claude-opus-5', research: 'claude-opus-5', fast: 'claude-haiku-4-5' },
+    openai: { agent: 'gpt-6-astra', research: 'gpt-6-astra', fast: 'gpt-6-luna', image: 'gpt-image-2' },
+    google: { agent: 'gemini-3.1-pro-preview', research: 'gemini-3.1-pro-preview', fast: 'gemini-3.7-flash', image: 'gemini-3-pro-image' },
+  },
+  order: { agent: ['anthropic', 'openai', 'google'], fast: ['anthropic', 'google', 'openai'], research: ['anthropic', 'google', 'openai'], image: ['google', 'openai'] },
+  capabilities: { anthropic: ['search'], openai: ['image'], google: ['image'] },
+  models: {
+    anthropic: ['claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-haiku-4-5'],
+    openai: ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-luna', 'gpt-5.4-mini', 'gpt-image-2'],
+    google: ['gemini-3.7-flash', 'gemini-3.1-pro-preview', 'gemini-2.5-flash', 'gemini-3-pro-image'],
+  },
+};
+const CAPABILITY_TEXT = { search: 'Web search', image: 'Image generation', video: 'YouTube video analysis', deepResearch: 'Deep research' };
+const SOURCE_TEXT = { keys: 'your own API keys', replit: 'Replit AI (billed to your Replit credits)' };
+/** What own keys offer per provider (the real adapters): search everywhere, images on OpenAI/Google, video/research on Google. */
+const KEY_CAPABILITIES = { anthropic: ['search'], openai: ['search', 'image', 'deepResearch'], google: ['search', 'image', 'video', 'deepResearch'] };
 
 let idSeq = 0;
 export const newId = (prefix) => `${prefix}_${Date.now().toString(36).slice(-6)}${(++idSeq).toString(36).padStart(4, '0')}`;
@@ -51,12 +73,16 @@ function history(now) {
 }
 
 export function createState({ scenario = 'ready', password = 'demo-password', setupCode = '123456', baseUrl = '', now = Date.now() } = {}) {
-  const ready = scenario === 'ready';
+  const onReplit = scenario === 'replit' || scenario === 'replit-fresh';
+  const ready = scenario === 'ready' || scenario === 'replit';
+  const fresh = scenario === 'fresh' || scenario === 'replit-fresh';
   const s = {
     scenario, password, setupCode, baseUrl,
-    auth: { configured: scenario !== 'fresh', authenticated: ready, setupCodeRequired: scenario === 'fresh', appName: 'Rainmaker' },
+    auth: { configured: !fresh, authenticated: ready, setupCodeRequired: fresh, appName: 'Rainmaker' },
     settings: structuredClone(DEFAULT_SETTINGS),
-    keys: ready ? { anthropic: { hint: 'x7Qa', source: 'app' }, google: { hint: 'mE2k', source: 'env' } } : {},
+    keys: scenario === 'ready' ? { anthropic: { hint: 'x7Qa', source: 'app' }, google: { hint: 'mE2k', source: 'env' } } : scenario === 'replit' ? { anthropic: { hint: 'x7Qa', source: 'app' } } : {},
+    /** Replit AI Integrations present per provider (as the server detects them from the environment). */
+    replit: { onReplit, providers: onReplit ? ['anthropic', 'openai', 'google'] : [] },
     providerErrors: {},
     campaigns: ready ? fx.campaigns(now) : [],
     files: ready ? fx.files(now) : [],
@@ -88,6 +114,7 @@ export function createState({ scenario = 'ready', password = 'demo-password', se
     timers: [],
     browser: null,
   };
+  if (scenario === 'replit') s.settings.aiSource = 'replit';
   if (ready) {
     s.settings.business = { ...s.settings.business, ownerName: 'Alex', businessName: 'Sprout Planner Co.', email: 'hello@sproutplanner.example', website: 'https://sproutplanner.example' };
     s.settings.dailyBudgetUsd = 8;
@@ -115,14 +142,75 @@ function eventData(s, type, title, runId) {
   return {};
 }
 
+/** As the brain: the owner's choice, else own keys when any key exists, else Replit when it is available. */
+export function activeSource(s) {
+  if (s.settings.aiSource) return s.settings.aiSource;
+  if (Object.keys(s.keys).length) return 'keys';
+  return s.replit.providers.length ? 'replit' : null;
+}
+
 export function providerStatus(s) {
+  const active = activeSource(s);
   return PROVIDERS.map((p) => {
     const key = s.keys[p.id];
+    const replit = s.replit.providers.includes(p.id);
     return {
       id: p.id, label: p.label, configured: !!key, source: key?.source ?? null, keyHint: key?.hint ?? null, lastError: s.providerErrors[p.id] ?? null,
       defaults: p.defaults, preference: preferenceOf(p.id),
+      replit: { available: replit, defaults: REPLIT.defaults[p.id], preference: preferenceOf(p.id, REPLIT.order), capabilities: REPLIT.capabilities[p.id], lastError: null },
+      activeSource: active === 'keys' && key ? 'keys' : active === 'replit' && replit ? 'replit' : null,
     };
   });
+}
+
+/** Providers usable through the active source. */
+export function usableProviders(s) {
+  const active = activeSource(s);
+  if (active === 'replit') return [...s.replit.providers];
+  if (active === 'keys') return Object.keys(s.keys);
+  return [];
+}
+
+/** As GET /api/ai on the real server (server/llm/brain.ts aiStatus), same wording. */
+export function aiStatus(s) {
+  const active = activeSource(s);
+  const keyed = PROVIDERS.map((p) => p.id).filter((id) => s.keys[id]);
+  const offers = (source, cap) =>
+    source === 'replit' ? s.replit.providers.some((id) => REPLIT.capabilities[id].includes(cap)) : keyed.some((id) => KEY_CAPABILITIES[id].includes(cap));
+  const borrowed = {};
+  const unavailable = [];
+  const notes = [];
+  if (active === 'replit') {
+    notes.push(
+      s.replit.providers.length
+        ? "The AI runs through Replit AI Integrations: Replit bills the usage to your Replit credits at the providers' prices."
+        : 'Replit AI is selected, but the Replit AI integration is not available to this app. Turn it on in Replit, or switch to your own API keys.',
+    );
+  } else if (active === 'keys' && !keyed.length) {
+    notes.push('Your own API keys are selected, but no key is saved yet. Add a key, or switch to Replit AI.');
+  }
+  for (const cap of ['search', 'image', 'video', 'deepResearch']) {
+    if (!active || offers(active, cap)) continue;
+    const other = active === 'keys' ? 'replit' : 'keys';
+    if (offers(other, cap)) {
+      borrowed[cap] = other;
+      notes.push(`${CAPABILITY_TEXT[cap]} is not available through ${SOURCE_TEXT[active]}, so it uses ${SOURCE_TEXT[other]}.`);
+    } else unavailable.push(cap);
+  }
+  if (active && unavailable.length) {
+    const names = unavailable.map((c, i) => (i === 0 ? CAPABILITY_TEXT[c] : CAPABILITY_TEXT[c].replace(/^(Web|Image|Deep)\b/, (w) => w.toLowerCase())));
+    const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    notes.push(`${list} ${unavailable.length === 1 ? 'is' : 'are'} not available with the AI configured now.`);
+  }
+  return {
+    chosen: s.settings.aiSource ?? null,
+    active,
+    replit: { available: s.replit.providers.length > 0, providers: [...s.replit.providers], onReplit: s.replit.onReplit },
+    keys: { providers: keyed },
+    borrowed,
+    unavailable,
+    notes,
+  };
 }
 
 export function browserStatus(s) {
@@ -149,7 +237,7 @@ export function agentStatus(s) {
   // Details as the real supervisor words them (server/agent/supervisor.ts, cycles/schedule.ts): they follow the
   // phase label on screen, so they never repeat it.
   if (!s.enabled) return { ...base, phase: 'stopped', detail: 'Turn the agent on to let it work.' };
-  if (!providerStatus(s).some((p) => p.configured)) {
+  if (!usableProviders(s).length) {
     return { ...base, phase: 'no_provider', detail: 'Add an Anthropic, OpenAI or Google API key in Settings so the agent can think.' };
   }
   if (!s.campaigns.some((c) => c.status === 'active')) {

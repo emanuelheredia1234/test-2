@@ -17,6 +17,54 @@ export interface ModelChoice {
   model: string;
 }
 
+/**
+ * Who pays for the agent's AI. `keys`: the owner's own provider API keys (each vendor bills the owner).
+ * `replit`: Replit AI Integrations, Replit-managed access to the same vendors, billed to the owner's Replit credits
+ * at the vendors' public prices. Only available when the app runs on Replit with the integration approved.
+ */
+export type AiSource = 'keys' | 'replit';
+export const AI_SOURCES: AiSource[] = ['keys', 'replit'];
+
+/** Optional things beyond chat and tool calls; each needs a provider (and source) that offers it. */
+export type AiCapability = 'search' | 'image' | 'video' | 'deepResearch';
+export const AI_CAPABILITIES: AiCapability[] = ['search', 'image', 'video', 'deepResearch'];
+
+/** One provider through Replit AI Integrations. */
+export interface ReplitProviderStatus {
+  /** The integration's address and access token for this provider are present in the environment. */
+  available: boolean;
+  /** Default model per role when the AI runs through Replit (Replit offers a narrower, older catalogue). */
+  defaults: Partial<Record<ModelRole, string>>;
+  /** Place of this provider in the automatic choice per role in Replit mode, 0 = tried first. */
+  preference: Partial<Record<ModelRole, number>>;
+  /** Optional capabilities this provider offers through Replit. */
+  capabilities: AiCapability[];
+  lastError: string | null;
+}
+
+/** Which source the AI runs through, and what that means for the owner (GET /api/ai, AppState.ai). */
+export interface AiStatus {
+  /** The owner's choice; null = automatic (own keys when any key exists, else Replit AI when it is available). */
+  chosen: AiSource | null;
+  /** The source the agent's jobs run through now; null when neither has anything configured. */
+  active: AiSource | null;
+  replit: {
+    /** At least one provider is reachable through Replit AI Integrations. */
+    available: boolean;
+    providers: ProviderId[];
+    /** The app runs on Replit (so the integration can be turned on). */
+    onReplit: boolean;
+  };
+  /** Providers with an own key (saved in the dashboard or set as a server secret). */
+  keys: { providers: ProviderId[] };
+  /** Capabilities the active source cannot serve that run through the other source instead. */
+  borrowed: Partial<Record<AiCapability, AiSource>>;
+  /** Capabilities no source can serve now. */
+  unavailable: AiCapability[];
+  /** Plain sentences for the owner about the above. */
+  notes: string[];
+}
+
 export interface ModelInfo {
   id: string;
   label: string;
@@ -44,6 +92,10 @@ export interface ProviderStatus {
    * runs on the configured provider with the lowest number that has a default for it. Missing role = never automatic.
    */
   preference: Partial<Record<ModelRole, number>>;
+  /** This provider through Replit AI Integrations (the own-key fields above are unaffected by it). */
+  replit?: ReplitProviderStatus;
+  /** The source this provider's calls are billed through now; null when the active source does not use it. */
+  activeSource?: AiSource | null;
 }
 
 // ───────────────────────────────────────────────────────────── settings
@@ -80,6 +132,10 @@ export interface AppSettings {
   effort: 'low' | 'medium' | 'high';
   /** Explicit model per role. A missing role means "auto": the best default of the first configured provider. */
   models: Partial<Record<ModelRole, ModelChoice>>;
+  /** Who pays for the AI; null = automatic (own keys when any key exists, else Replit AI when it is available). */
+  aiSource: AiSource | null;
+  /** Pinned models used while the AI runs through Replit; `models` pins are never sent to Replit. */
+  replitModels: Partial<Record<ModelRole, ModelChoice>>;
   business: BusinessIdentity;
   /** Hostnames (suffix match) the agent must never open. */
   blockedDomains: string[];
@@ -528,6 +584,8 @@ export interface AppState {
   agent: AgentStatus;
   browser: BrowserStatus;
   providers: ProviderStatus[];
+  /** Which source pays for the AI (own keys or Replit credits). */
+  ai?: AiStatus;
   campaigns: Campaign[];
   storage: {
     kind: 'postgres' | 'pglite';

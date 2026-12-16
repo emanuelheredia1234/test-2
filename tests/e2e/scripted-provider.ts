@@ -1,4 +1,5 @@
-import type { ModelInfo, ModelRole, ProviderId } from '../../shared/types';
+import type { AiSource, ModelInfo, ModelRole, ProviderId } from '../../shared/types';
+import { REPLIT_DEFAULTS } from '../../server/llm/replit';
 import {
   LlmError,
   type Citation,
@@ -42,6 +43,15 @@ export interface RecordedCall {
   req: Omit<LlmRequest, 'signal'>;
   /** Name of the handler that answered, or null for an unscripted default answer. */
   handler: string | null;
+  /** Which adapter instance got it: one built with the owner's key, or one built for Replit's gateway. */
+  via: AiSource;
+}
+
+/** One adapter build: through Replit's gateway (with its address) or with an own key. */
+export interface AdapterBuild {
+  via: AiSource;
+  baseUrl: string | null;
+  keyLength: number;
 }
 
 export interface ScriptedToolCall {
@@ -196,6 +206,10 @@ export class ScriptedProvider {
   readonly images: ImageRequest[] = [];
   readonly videos: VideoRequest[] = [];
   readonly research: DeepResearchRequest[] = [];
+  /** Every adapter the brain built (an own-key build per key, a Replit build per gateway). */
+  readonly builds: AdapterBuild[] = [];
+  /** Credentials handed to the factory, for "this key never went to that gateway" checks (kept in memory only). */
+  readonly credentials: { via: AiSource; key: string }[] = [];
   private queue: Handler[] = [];
   private imageQueue: CapReply<Partial<ImageResult> | LlmError, ImageRequest>[] = [];
   private videoQueue: CapReply<ScriptedReply | LlmError, VideoRequest>[] = [];
@@ -217,7 +231,7 @@ export class ScriptedProvider {
     return { [this.provider]: this.factory };
   }
 
-  readonly factory: ProviderFactory = (apiKey: string) => this.instance(apiKey);
+  readonly factory: ProviderFactory = (apiKey, endpoint) => this.instance(apiKey, endpoint?.profile === 'replit' ? 'replit' : 'keys', endpoint?.baseUrl ?? null);
 
   // ── scripting
 
@@ -305,12 +319,16 @@ export class ScriptedProvider {
 
   // ── the provider
 
-  private instance(apiKey: string): LlmProvider {
+  private instance(apiKey: string, via: AiSource = 'keys', baseUrl: string | null = null): LlmProvider {
     const self = this;
     const id = this.provider;
+    this.builds.push({ via, baseUrl, keyLength: apiKey.length });
+    this.credentials.push({ via, key: apiKey });
+    // Like the real adapters: Replit's defaults through Replit's gateway.
+    const defaults = via === 'replit' ? { ...REPLIT_DEFAULTS[id] } : self.defaults;
     const provider: LlmProvider = {
       id,
-      call: (req) => self.answer(req),
+      call: (req) => self.answer(req, via),
       async listModels(): Promise<ModelInfo[]> {
         return [...new Set(Object.values(self.defaults))].map((m) => ({ id: m, label: m, provider: id, tools: true, vision: true }));
       },
@@ -321,7 +339,7 @@ export class ScriptedProvider {
         }
         self.validations.accepted++;
       },
-      defaults: () => ({ ...self.defaults, ...(self.caps.image ? { image: self.defaults.image ?? 'scripted-image' } : {}) }),
+      defaults: () => ({ ...defaults, ...(self.caps.image ? { image: defaults.image ?? 'scripted-image' } : {}) }),
     };
     if (this.caps.image) provider.generateImage = (req) => this.generateImage(req);
     if (this.caps.video) provider.analyzeVideo = (req) => this.analyzeVideo(req);
@@ -329,11 +347,11 @@ export class ScriptedProvider {
     return provider;
   }
 
-  private async answer(req: LlmRequest): Promise<LlmResponse> {
+  private async answer(req: LlmRequest, via: AiSource = 'keys'): Promise<LlmResponse> {
     const { signal, ...recorded } = req;
     if (signal?.aborted) throw new LlmError(this.provider, 'aborted', 'The request was aborted');
     const view = new RequestView(recorded);
-    const call: RecordedCall = { seq: ++this.seq, at: Date.now(), kind: view.kind, req: recorded, handler: null };
+    const call: RecordedCall = { seq: ++this.seq, at: Date.now(), kind: view.kind, req: recorded, handler: null, via };
     this.calls.push(call);
     const i = this.queue.findIndex((h) => h.kind === view.kind && (!h.match || safeMatch(h, view)));
     if (i < 0) {

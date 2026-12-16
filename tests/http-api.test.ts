@@ -90,6 +90,19 @@ describe('app state, settings, providers, agent', () => {
     expect((await json('GET', '/api/settings')).autonomy).toBe('supervised');
   });
 
+  it('chooses who pays for the AI and keeps pins per source', async () => {
+    const s = await json('PATCH', '/api/settings', { aiSource: 'replit', replitModels: { agent: { provider: 'anthropic', model: 'claude-opus-5' } } });
+    expect(s.aiSource).toBe('replit');
+    expect(s.replitModels).toEqual({ agent: { provider: 'anthropic', model: 'claude-opus-5' } });
+    expect((await json('PATCH', '/api/settings', { aiSource: 'someone else' }, 400)).code).toBe('invalid');
+    const back = await json('PATCH', '/api/settings', { aiSource: null, replitModels: { agent: null } });
+    expect(back.aiSource).toBeNull();
+    expect(back.replitModels).toEqual({});
+    expect(await json('GET', '/api/ai')).toMatchObject({ active: 'keys', replit: { available: false } });
+    expect((await json('GET', '/api/state')).ai).toMatchObject({ active: 'keys' });
+    expect((await json('GET', '/api/providers/openai/models?source=nope', undefined, 400)).code).toBe('invalid');
+  });
+
   it('sets and removes provider keys through the brain', async () => {
     const wakes = supervisor.wakes;
     const status = await json('PUT', '/api/providers/openai/key', { apiKey: 'sk-test-1234567890' });
@@ -402,11 +415,13 @@ describe('settings follow-ups: webhook test, usage, provider preference, revenue
     await json('PATCH', '/api/settings', { notifyWebhookUrl: null });
   });
 
-  it('reads AI usage per provider, model and role', async () => {
+  it('reads AI usage per provider, model, role and billing source', async () => {
     await deps.repos.usage.add({ provider: 'anthropic', model: 'claude-big', role: 'agent', inputTokens: 1000, cachedTokens: 200, outputTokens: 300, costUsd: 0.5 });
     await deps.repos.usage.add({ provider: 'anthropic', model: 'claude-big', role: 'agent', inputTokens: 500, outputTokens: 100, costUsd: 0.25 });
     await deps.repos.usage.add({ provider: 'google', model: 'gemini-flash', role: 'fast', inputTokens: 50, outputTokens: 10, costUsd: 0.01 });
     await deps.repos.usage.add({ provider: 'google', model: 'gemini-image', role: 'image', inputTokens: 0, outputTokens: 0, costUsd: 0.04 });
+    // Billed through Replit AI: its own row, even for the same model and role.
+    await deps.repos.usage.add({ provider: 'google', model: 'gemini-flash', role: 'fast', inputTokens: 5, outputTokens: 1, costUsd: 0.002, billing: 'replit' });
     // Older than the window: not counted.
     await deps.db.query(
       `INSERT INTO usage (ts, provider, model, role, input_tokens, output_tokens, cost_usd) VALUES (now() - interval '40 days', 'openai', 'gpt-old', 'agent', 9, 9, 9)`,
@@ -415,10 +430,13 @@ describe('settings follow-ups: webhook test, usage, provider preference, revenue
     expect(usage.days).toBe(30);
     expect(Date.now() - Date.parse(usage.since)).toBeLessThan(30 * 86_400_000);
     expect(usage.rows.slice(0, 3)).toEqual([
-      { provider: 'anthropic', model: 'claude-big', role: 'agent', calls: 2, inputTokens: 1500, cachedTokens: 200, outputTokens: 400, costUsd: 0.75 },
-      { provider: 'google', model: 'gemini-image', role: 'image', calls: 1, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0.04 },
-      { provider: 'google', model: 'gemini-flash', role: 'fast', calls: 1, inputTokens: 50, cachedTokens: 0, outputTokens: 10, costUsd: 0.01 },
+      { provider: 'anthropic', model: 'claude-big', role: 'agent', calls: 2, inputTokens: 1500, cachedTokens: 200, outputTokens: 400, costUsd: 0.75, billing: 'keys' },
+      { provider: 'google', model: 'gemini-image', role: 'image', calls: 1, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0.04, billing: 'keys' },
+      { provider: 'google', model: 'gemini-flash', role: 'fast', calls: 1, inputTokens: 50, cachedTokens: 0, outputTokens: 10, costUsd: 0.01, billing: 'keys' },
     ]);
+    expect(usage.rows[3]).toEqual({ provider: 'google', model: 'gemini-flash', role: 'fast', calls: 1, inputTokens: 5, cachedTokens: 0, outputTokens: 1, costUsd: 0.002, billing: 'replit' });
+    expect(usage.bySource?.replit).toBeCloseTo(0.002, 9);
+    expect(usage.bySource?.keys).toBeCloseTo(0.8, 9);
     expect(usage.rows.some((r) => r.model === 'gpt-old')).toBe(false);
     expect(usage.totals.calls).toBe(usage.rows.reduce((a, r) => a + r.calls, 0));
     expect(usage.totals.costUsd).toBeCloseTo(usage.rows.reduce((a, r) => a + r.costUsd, 0), 9);

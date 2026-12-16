@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useAppState } from '../../lib/appState';
-import type { SetupStep } from '../../lib/setup';
+import { hasAiSetUp, type SetupStep } from '../../lib/setup';
 import { AuthLayout } from './AuthLayout';
 import { StepBusiness } from './StepBusiness';
 import { StepKeys } from './StepKeys';
@@ -12,7 +12,7 @@ type SignedInStep = Exclude<SetupStep, 'password'>;
 export function SetupWizard({ startAt, onDone }: { startAt: SignedInStep; onDone: () => void }) {
   const { state } = useAppState();
   const [step, setStep] = useState<SignedInStep>(startAt);
-  const hasKey = state.providers.some((p) => p.configured);
+  const hasKey = hasAiSetUp(state);
   return (
     <AuthLayout appName={state.appName} wide>
       {step === 'keys' ? <StepKeys onNext={() => setStep('product')} /> : null}

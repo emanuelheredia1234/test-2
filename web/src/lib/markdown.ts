@@ -1,5 +1,27 @@
 import DOMPurify from 'dompurify';
-import { marked } from 'marked';
+import { Marked } from 'marked';
+
+const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+/**
+ * Raw HTML inside the markdown is shown as text, never parsed into elements: the content may quote untrusted pages,
+ * and even DOMPurify's inert parse of `<img onerror=…>` makes the browser report a Content-Security-Policy violation.
+ */
+const md = new Marked({
+  async: false,
+  gfm: true,
+  breaks: true,
+  renderer: {
+    html({ text }) {
+      return text.replace(/[&<>"']/g, (c) => ESCAPES[c]!);
+    },
+  },
+});
+
+/** Markdown → HTML with raw HTML escaped (the sanitiser below still runs over the result). */
+export function markdownToHtml(source: string): string {
+  return md.parse(source ?? '') as string;
+}
 
 let hooked = false;
 
@@ -26,8 +48,7 @@ function ensureHooks(): void {
  */
 export function renderMarkdown(source: string): string {
   ensureHooks();
-  const html = marked.parse(source ?? '', { async: false, gfm: true, breaks: true }) as string;
-  return DOMPurify.sanitize(html, {
+  return DOMPurify.sanitize(markdownToHtml(source), {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ['img', 'picture', 'video', 'audio', 'iframe', 'form', 'button', 'style', 'svg', 'math'],
     FORBID_ATTR: ['style', 'class', 'id'],
@@ -43,6 +64,8 @@ export function markdownToText(source: string, max = 280): string {
     .replace(/^[\s|:-]*-{3,}[\s|:-]*$/gm, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    // Emphasis and code markers hug their words: drop them without leaving a gap ("**board**, then" → "board, then").
+    .replace(/\*\*|__|~~|`/g, '')
     .replace(/[#>*_`~|-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

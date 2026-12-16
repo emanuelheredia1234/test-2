@@ -29,6 +29,7 @@ export interface LiveSocketOptions {
   hiddenGraceMs?: number;
 }
 
+const CONNECTING = 0;
 const OPEN = 1;
 
 export function liveSocketUrl(loc: Pick<Location, 'protocol' | 'host'> = window.location): string {
@@ -133,11 +134,17 @@ export class LiveSocket {
     s.onmessage = null;
     s.onclose = null;
     s.onerror = null;
-    try {
-      s.close();
-    } catch {
-      // already closed
-    }
+    const close = () => {
+      try {
+        s.close();
+      } catch {
+        // already closed
+      }
+    };
+    // Closing a socket that is still connecting makes the browser log a warning ("closed before the connection is
+    // established"); let it finish connecting, then close it at once. It no longer reaches this client either way.
+    if (s.readyState === CONNECTING) s.onopen = close;
+    else close();
   }
 
   private connect(): void {

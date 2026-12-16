@@ -2,6 +2,7 @@ import type { ZodType } from 'zod';
 import type { LiveClientMessage } from '../shared/api';
 import type {
   AgentStatus,
+  AiStatus,
   BrowserControl,
   BrowserStatus,
   ModelChoice,
@@ -105,6 +106,10 @@ export class FakeBrain implements Brain {
       defaults: { agent: `${id}-agent`, fast: `${id}-fast` },
       preference: preferenceOf(id),
     }));
+  }
+  async aiStatus(): Promise<AiStatus> {
+    const active = this.providerList.length ? 'keys' : null;
+    return { chosen: null, active, replit: { available: false, providers: [], onReplit: false }, keys: { providers: [...this.providerList] }, borrowed: {}, unavailable: [], notes: [] };
   }
   async resolve(role: ModelRole): Promise<ModelChoice | null> {
     const p = this.providerList[0];

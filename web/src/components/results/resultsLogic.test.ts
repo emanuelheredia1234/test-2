@@ -89,6 +89,12 @@ describe('niceTicks', () => {
     expect(t[0]).toBe(0);
     expect(t[t.length - 1]).toBeGreaterThanOrEqual(0.42);
   });
+  it('uses whole-number steps for counts (one visit is not 0, 0.25, 0.5, 0.75, 1)', () => {
+    expect(niceTicks(1, 4, true)).toEqual([0, 1]);
+    expect(niceTicks(3, 4, true)).toEqual([0, 1, 2, 3]);
+    expect(niceTicks(187, 4, true)).toEqual([0, 50, 100, 150, 200]);
+    expect(niceTicks(1)).toEqual([0, 0.25, 0.5, 0.75, 1]);
+  });
   it('has a sane axis for empty data', () => {
     expect(niceTicks(0)).toEqual([0, 1]);
     expect(niceTicks(Number.NaN)).toEqual([0, 1]);

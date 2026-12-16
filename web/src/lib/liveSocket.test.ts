@@ -210,3 +210,27 @@ describe('LiveSocket (snapshot)', () => {
     t.socket.stop();
   });
 });
+
+describe('LiveSocket (stopping while connecting)', () => {
+  it('closes a still-connecting socket only once it opens, and never hands it to the client', () => {
+    const t = setup();
+    t.socket.start();
+    const s = t.last();
+    expect(s.readyState).toBe(0);
+    t.socket.stop();
+    // Closing now would make Chrome warn "WebSocket is closed before the connection is established".
+    expect(s.closed).toBe(false);
+    s.open();
+    expect(s.closed).toBe(true);
+    expect(s.sent).toEqual([]);
+    expect(t.states.at(-1)).toBe('closed');
+  });
+
+  it('closes an open socket at once', () => {
+    const t = setup();
+    t.socket.start();
+    t.last().open();
+    t.socket.stop();
+    expect(t.last().closed).toBe(true);
+  });
+});

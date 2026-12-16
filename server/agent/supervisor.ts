@@ -274,7 +274,14 @@ class SupervisorCore {
       return this.timing.maxSleepMs;
     }
     if ((await deps.brain.providers()).length === 0) {
-      this.setPhase('no_provider', 'Add an Anthropic, OpenAI or Google API key in Settings so the agent can think.', this.at(this.timing.noProviderMs));
+      const ai = await deps.brain.aiStatus();
+      const detail =
+        ai.active === 'replit'
+          ? 'Replit AI is selected but not available to this app: turn on Replit AI Integrations in Replit, or switch to your own API keys in Settings.'
+          : ai.replit.available
+            ? 'Your own API keys are selected but none is saved: add a key, or switch to Replit AI in Settings (billed to your Replit credits), so the agent can think.'
+            : 'Add an Anthropic, OpenAI or Google API key in Settings so the agent can think.';
+      this.setPhase('no_provider', detail, this.at(this.timing.noProviderMs));
       return this.timing.noProviderMs;
     }
     const spent = await deps.brain.spentToday();

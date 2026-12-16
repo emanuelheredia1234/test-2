@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import type { AppState, ProviderId } from '../../../shared/types';
+import type { AiStatus, AppState, ProviderId } from '../../../shared/types';
 import { MODEL_ROLES, PROVIDER_IDS } from '../../../shared/types';
 import type { NotifyTestResult, UsageSummary } from '../../../shared/api';
 import { badRequest, notFound } from '../../util/errors';
@@ -29,6 +29,8 @@ const settingsPatch = z.object({
   idleSeconds: z.number().int().min(0).max(3600).optional(),
   effort: z.enum(['low', 'medium', 'high']).optional(),
   models: z.object(Object.fromEntries(MODEL_ROLES.map((role) => [role, modelChoice]))).optional(),
+  aiSource: z.enum(['keys', 'replit']).nullable().optional(),
+  replitModels: z.object(Object.fromEntries(MODEL_ROLES.map((role) => [role, modelChoice]))).optional(),
   business: z
     .object({
       ownerName: text(200),
@@ -66,16 +68,23 @@ export function settingsRoutes(ctx: HttpContext): Router {
   const router = Router();
 
   router.get('/state', async (_req, res) => {
-    const [agent, providers, configuredProviders, campaigns] = await Promise.all([
+    const [agent, providers, configuredProviders, campaigns, ai] = await Promise.all([
       deps.supervisor.status(),
       deps.brain.status(),
       deps.brain.providers(),
       deps.repos.campaigns.list({ includeArchived: true }),
+      deps.brain.aiStatus(),
     ]);
     const browser = deps.browser.status();
     const warnings: string[] = [];
     if (configuredProviders.length === 0) {
-      warnings.push('No AI provider key yet: add an Anthropic, OpenAI or Google key in Settings so the agent can work.');
+      warnings.push(
+        ai.active === 'replit'
+          ? 'Replit AI is selected but not available to this app: turn on Replit AI Integrations in Replit, or switch to your own API keys in Settings.'
+          : ai.replit.available
+            ? 'Your own API keys are selected but none is saved: add a key, or switch to Replit AI (billed to your Replit credits) in Settings so the agent can work.'
+            : 'No AI provider key yet: add an Anthropic, OpenAI or Google key in Settings so the agent can work.',
+      );
     }
     if (browser.lastError) warnings.push(`Cloud browser problem: ${browser.lastError}`);
     if (!deps.db.durable) {
@@ -100,6 +109,7 @@ export function settingsRoutes(ctx: HttpContext): Router {
       agent,
       browser,
       providers,
+      ai,
       campaigns,
       storage: { kind: deps.db.kind, durable: deps.db.durable },
       warnings,
@@ -140,14 +150,16 @@ export function settingsRoutes(ctx: HttpContext): Router {
     const since = new Date(startOfUtcDay().getTime() - (days - 1) * 86_400_000);
     const rows = await deps.repos.usage.breakdown(since);
     const totals = { calls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 };
+    const bySource = { keys: 0, replit: 0 };
     for (const r of rows) {
+      bySource[r.billing ?? 'keys'] += r.costUsd;
       totals.calls += r.calls;
       totals.inputTokens += r.inputTokens;
       totals.cachedTokens += r.cachedTokens;
       totals.outputTokens += r.outputTokens;
       totals.costUsd += r.costUsd;
     }
-    const body: UsageSummary = { days, since: since.toISOString(), rows, totals };
+    const body: UsageSummary = { days, since: since.toISOString(), rows, totals, bySource };
     res.json(body);
   });
 
@@ -173,7 +185,14 @@ export function settingsRoutes(ctx: HttpContext): Router {
   });
 
   router.get('/providers/:id/models', async (req, res) => {
-    res.json(await deps.brain.models(providerParam(req.params.id)));
+    const source = req.query.source === undefined || req.query.source === 'keys' ? 'keys' : req.query.source === 'replit' ? 'replit' : null;
+    if (!source) throw badRequest('source must be "keys" or "replit"');
+    res.json(await deps.brain.models(providerParam(req.params.id), source));
+  });
+
+  router.get('/ai', async (_req, res) => {
+    const body: AiStatus = await deps.brain.aiStatus();
+    res.json(body);
   });
 
   router.post('/agent/enable', async (_req, res) => {

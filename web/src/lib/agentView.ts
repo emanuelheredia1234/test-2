@@ -106,20 +106,31 @@ export function actionsSummary(actions: unknown): string | null {
     .join(' · ');
 }
 
+function webUrl(v: unknown): string | null {
+  const s = str(v);
+  return s && /^https?:\/\//i.test(s) ? s : null;
+}
+
 /** How one activity-feed event is shown: icon, tone, a human title and an optional detail line. */
 export function eventView(ev: AgentEvent): EventView {
   const d = ev.data ?? {};
   const levelTone: Tone = ev.level === 'error' ? 'bad' : ev.level === 'warn' ? 'warn' : ev.level === 'success' ? 'good' : 'neutral';
   const title = str(ev.title);
   switch (ev.type) {
-    case 'step':
+    case 'step': {
+      const stepTitle = title ?? str(d.note) ?? 'Took a step';
+      const actions = actionsSummary(d.actions);
+      // Without a note the server's title already is the list of tools ("finish"): do not repeat it below.
+      const words = (s: string) => s.replace(/[\s,·]+/g, ' ').trim();
       return {
         icon: MousePointerClick,
         tone: levelTone === 'neutral' ? 'accent' : levelTone,
-        title: title ?? str(d.note) ?? 'Took a step',
-        detail: actionsSummary(d.actions),
-        url: str(d.url),
+        title: stepTitle,
+        detail: actions && words(actions) !== words(stepTitle) ? actions : null,
+        // The browser's blank start page (about:blank) is no link to show.
+        url: webUrl(d.url),
       };
+    }
     case 'run.started': {
       const run = obj(d.run);
       return { icon: Play, tone: 'accent', title: title ?? `Started: ${str(run?.title) ?? 'a run'}`, detail: null, url: null };
@@ -148,10 +159,12 @@ export function eventView(ev: AgentEvent): EventView {
     case 'message': {
       const message = obj(d.message);
       const content = str(message?.content);
+      const label = message?.role === 'owner' ? 'You sent a message' : 'The agent replied';
       return {
         icon: MessageCircle,
         tone: 'info',
-        title: title ?? (message?.role === 'owner' ? 'You sent a message' : 'The agent replied'),
+        // The server's title is "Message: <the raw markdown>"; the text itself is the detail line, as plain text.
+        title: title && !(content && /^Message:/.test(title)) ? title : label,
         detail: content ? markdownToText(content, 200) : null,
         url: null,
       };

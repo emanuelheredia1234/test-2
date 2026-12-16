@@ -87,6 +87,17 @@ export class RunSlot {
     } else if (type === 'step' && a.run && runId === a.run.id && typeof data.index === 'number') {
       a.run = { ...a.run, steps: data.index };
       this.onChange();
+      // The loop saved the run's totals (cost, tokens, provider, model) before this event: carry them too, or the
+      // dashboard shows "$0.00 · 0 tokens" for a running run.
+      const id = a.run.id;
+      void this.deps.repos.runs
+        .get(id)
+        .then((fresh) => {
+          if (!fresh || this.active !== a || a.run?.id !== id) return;
+          a.run = { ...fresh, steps: Math.max(fresh.steps, a.run.steps) };
+          this.onChange();
+        })
+        .catch(() => undefined);
     }
   }
 }

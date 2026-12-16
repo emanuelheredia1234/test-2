@@ -14,6 +14,7 @@ hosting it here.
 | Start (listens on `0.0.0.0:$PORT`, default 5000) | `npm run start` |
 | Build and start (the Run button) | `npm run replit` |
 | Self-check after a build | `npm run doctor` |
+| Live check of the AI (tiny real requests, a few cents) | `npm run build:server && npm run doctor -- --live` |
 
 Node.js 22 or newer is required. There is no separate dev server to run: the one Node process serves the API, the
 WebSocket live view and the built dashboard on a single port.
@@ -35,7 +36,15 @@ WebSocket live view and the built dashboard on a single port.
    - `ADMIN_PASSWORD`: the dashboard password. Optional: without it, the first visitor sets the password using the
      one-time setup code printed in the server log (`First-run setup code: ...`).
    - Optional: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`. The owner can also add these in the dashboard.
-4. **Publishing as a Reserved VM.** The agent works in the background around the clock, keeps a browser open and
+4. **Replit AI Integrations (optional).** Lets the owner pay for the AI with Replit credits instead of their own keys.
+   When the owner asks for it, set up Replit-managed AI for **Anthropic, OpenAI and Gemini** in this app (the owner
+   approves each provider in the Project Editor). That only has to put the integration's variables in the
+   environment (`AI_INTEGRATIONS_<PROVIDER>_API_KEY` and `AI_INTEGRATIONS_<PROVIDER>_BASE_URL`); **do not add an SDK,
+   a client module or any code**: Rainmaker already has its own adapters (server/llm/) and detects the variables on
+   start (server/llm/replit.ts). Republish afterwards so the deployment has them too. The owner then picks Replit
+   credits or own keys in Settings, AI and spend; own keys stay saved either way. Usage is billed to the owner's
+   Replit credits at the providers' prices and counts against the app's daily AI budget.
+5. **Publishing as a Reserved VM.** The agent works in the background around the clock, keeps a browser open and
    holds WebSocket and event-stream connections. Autoscale pauses the app between requests, which stops all of that.
    Build command: `npm install && npm run build`. Run command: `npm run start`. Port 5000 mapped to 80.
 
@@ -45,6 +54,13 @@ Run `npm run doctor` after `npm run build`. It checks Node, the data directory, 
 Chromium launches, renders, takes a screenshot and streams a live-view frame, the provider keys, and the dashboard
 build. Every `[FAIL]` line comes with a hint; fix those before publishing. `GET /healthz` answers `{"ok":true}` once
 the server is up.
+
+`npm run doctor -- --live` additionally sends tiny real requests through every configured AI source, including
+Replit AI Integrations, one capability at a time (plain text, JSON, tool call, image input, web search, image
+generation, video analysis, model list), after printing what it will spend. Each line is `[ ok ]`, `[FAIL]` with the
+provider's message (tokens and addresses removed) or `[ -- ]` not offered; `[info]` lines list request features the
+gateway rejected and the adapter stopped sending. Run it in the workspace shell (the integration's gateway is only
+reachable from inside the app) and keep its output: it is how the adapters get adjusted to Replit's gateway.
 
 If the Browser check fails:
 - "The bundled browser could not be prepared": run `npm install` again (the `@sparticuz/chromium` package must be in

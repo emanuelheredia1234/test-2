@@ -214,6 +214,15 @@ describe('brain: keys', () => {
       defaults: PROVIDER_DEFAULTS.anthropic,
       // Its place in the automatic choice per role (ROLE_PREFERENCE): first for the agent and fast jobs, no images.
       preference: { agent: 0, fast: 0, research: 1 },
+      // Through Replit AI Integrations: not present in this environment; its defaults and place there are reported.
+      replit: {
+        available: false,
+        defaults: { agent: 'claude-opus-5', research: 'claude-opus-5', fast: 'claude-haiku-4-5' },
+        preference: { agent: 0, fast: 0, research: 0 },
+        capabilities: ['search'],
+        lastError: null,
+      },
+      activeSource: 'keys',
     });
     await brain.call({ role: 'agent' }, ask);
     expect(vendors.anthropic.keys).toEqual([KEY.anthropic]);

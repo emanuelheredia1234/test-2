@@ -13,6 +13,8 @@ import {
   parseAmount,
   parseLines,
   parseWholeNumber,
+  pinsFor,
+  providersFor,
   sortAccounts,
   usageByModel,
 } from './logic';
@@ -162,7 +164,52 @@ function usage(provider: UsageRow['provider'], model: string, role: UsageRow['ro
   return { provider, model, role, calls, inputTokens: calls * 100, cachedTokens: 0, outputTokens: calls * 10, costUsd };
 }
 
+describe('per source', () => {
+  const withReplit = (p: ProviderStatus, available: boolean, defaults: ProviderStatus['defaults'], preference: ProviderStatus['preference']): ProviderStatus => ({
+    ...p,
+    replit: { available, defaults, preference, capabilities: [], lastError: null },
+  });
+
+  it('sees the providers through Replit: its availability, defaults and order decide the automatic model', () => {
+    const list = [
+      withReplit(anthropic, true, { agent: 'claude-opus-5', fast: 'claude-haiku-4-5' }, { agent: 0, fast: 0 }),
+      withReplit(google, false, { agent: 'gemini-3.1-pro-preview', image: 'gemini-3-pro-image' }, { agent: 2, image: 0 }),
+      withReplit(openaiOff, true, { agent: 'gpt-6-astra', image: 'gpt-image-2' }, { agent: 1, image: 1 }),
+    ];
+    const replit = providersFor('replit', list);
+    expect(replit.map((p) => [p.id, p.configured])).toEqual([
+      ['anthropic', true],
+      ['google', false],
+      ['openai', true],
+    ]);
+    expect(autoModel('agent', replit)).toEqual({ provider: 'anthropic', model: 'claude-opus-5' });
+    expect(autoModel('image', replit)).toEqual({ provider: 'openai', model: 'gpt-image-2' });
+    // A Replit pin on a provider Replit does not serve here is ignored, like a pin without a key.
+    expect(effectiveModel('agent', { provider: 'google', model: 'gemini-3.1-pro-preview' }, replit)).toMatchObject({ pinned: false, ignoredPin: true });
+    expect(providersFor('keys', list)).toEqual(list);
+    expect(autoModel('agent', providersFor('keys', list))).toEqual({ provider: 'anthropic', model: 'claude-big' });
+  });
+
+  it('keeps the pins of each source apart', () => {
+    const settings = { models: { agent: { provider: 'anthropic', model: 'claude-big' } }, replitModels: { agent: { provider: 'anthropic', model: 'claude-opus-5' } } };
+    expect(pinsFor('keys', settings as never)).toEqual({ agent: { provider: 'anthropic', model: 'claude-big' } });
+    expect(pinsFor('replit', settings as never)).toEqual({ agent: { provider: 'anthropic', model: 'claude-opus-5' } });
+  });
+});
+
 describe('usageByModel', () => {
+  it('keeps usage billed to Replit apart from the same model on an own key', () => {
+    const rows = usageByModel([
+      { ...usage('anthropic', 'claude-opus-5', 'agent', 10, 1), billing: 'replit' },
+      usage('anthropic', 'claude-opus-5', 'agent', 2, 0.5),
+      { ...usage('anthropic', 'claude-opus-5', 'research', 1, 0.25), billing: 'replit' },
+    ]);
+    expect(rows.map((r) => [r.model, r.billing, r.calls, r.costUsd])).toEqual([
+      ['claude-opus-5', 'replit', 11, 1.25],
+      ['claude-opus-5', 'keys', 2, 0.5],
+    ]);
+  });
+
   it('folds the roles of a model into one line, most expensive first', () => {
     const rows = usageByModel([
       usage('anthropic', 'claude-big', 'agent', 10, 1.5),

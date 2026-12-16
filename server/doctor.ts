@@ -5,7 +5,12 @@
  *   live-view frames) · outbound web access from the browser · model provider keys · built dashboard
  *
  * Nothing is changed: the database check only reads, and the browser uses a throw-away profile.
- * Pass `--live` to also verify each provider key with the provider (a free credential check).
+ *
+ * `--live` also exercises every configured AI source (own keys from the environment or saved in the dashboard, and
+ * Replit AI Integrations) with the real adapters and tiny real requests, one capability at a time: plain text, JSON,
+ * a tool call, an image input, web search, image generation, video analysis and the model list. It prints what it is
+ * about to spend first (cents). `--probe` also tries what Replit does not document; `--no-images` skips image
+ * generation (the most expensive request). See server/llm/live-check.ts.
  * Exit code 1 when a required check fails.
  */
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,7 +22,9 @@ import { preparePortableChromium, type PortableBrowser } from './browser/portabl
 import { loadConfig, type Config } from './config';
 import { withPostgresTlsFallback } from './db';
 import { MIGRATIONS } from './db/schema';
-import { DEFAULT_FACTORIES, PROVIDER_LABELS } from './llm/providers';
+import { createCryptoBox } from './crypto/box';
+import { estimateLiveSpend, formatLiveLine, runLiveChecks, type LiveTarget } from './llm/live-check';
+import { PROVIDER_LABELS } from './llm/providers';
 import { setLogLevel } from './util/log';
 import { errorMessage } from './util/misc';
 import type { ProviderId } from '../shared/types';
@@ -224,6 +231,7 @@ async function checkBrowser(config: Config): Promise<void> {
           return;
         }
       }
+      found.path = executablePath;
       label = portable ? `Browser (bundled with the app, ${executablePath})` : `Browser (${executablePath})`;
       profileDir = mkdtempSync(path.join(os.tmpdir(), 'rainmaker-doctor-'));
       launched = await withTimeout(
@@ -275,32 +283,116 @@ async function checkBrowser(config: Config): Promise<void> {
   }
 }
 
-async function checkProviders(config: Config, live: boolean): Promise<void> {
-  const ids: ProviderId[] = ['anthropic', 'openai', 'google'];
-  const present = ids.filter((id) => config.envKeys[id]);
-  if (present.length === 0) {
-    report({
-      level: 'info',
-      name: 'Model providers',
-      detail: 'no provider key in the environment',
-      fix: 'Add at least one key in the dashboard (Settings, AI providers) or as a secret: ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY.',
+const PROVIDER_IDS: ProviderId[] = ['anthropic', 'openai', 'google'];
+
+/**
+ * Keys saved in the dashboard, read-only and only from PostgreSQL (the embedded database may be held open by the
+ * running server). Null when they cannot be read.
+ */
+async function dashboardKeys(config: Config): Promise<Partial<Record<ProviderId, string>> | null> {
+  if (!config.databaseUrl) return null;
+  const pgModule = await import('pg');
+  const { Client } = pgModule.default ?? pgModule;
+  type PgClient = InstanceType<typeof Client>;
+  let client: PgClient | null = null;
+  try {
+    client = await withPostgresTlsFallback(config.databaseUrl, async (options) => {
+      const candidate = new Client({ ...options, connectionTimeoutMillis: 15_000 });
+      try {
+        await candidate.connect();
+        return candidate;
+      } catch (err) {
+        await candidate.end().catch(() => undefined);
+        throw err;
+      }
     });
-    console.log('       -> Keys saved in the dashboard are stored encrypted in the database and are not listed here.');
+    const rows = (await client.query("SELECT name, ciphertext FROM secrets WHERE name LIKE 'key:%'")).rows as { name: string; ciphertext: string }[];
+    // With DATABASE_URL set the key material is APP_SECRET or derived from the URL: nothing is written to disk.
+    const box = createCryptoBox(config);
+    const out: Partial<Record<ProviderId, string>> = {};
+    for (const row of rows) {
+      const id = row.name.slice(4) as ProviderId;
+      if (!PROVIDER_IDS.includes(id)) continue;
+      try {
+        out[id] = box.decryptString(row.ciphertext);
+      } catch {
+        /* encrypted with another key: the server cannot use it either */
+      }
+    }
+    return out;
+  } catch {
+    return null; // no secrets table yet, or no connection (the database check reports that)
+  } finally {
+    await client?.end().catch(() => undefined);
+  }
+}
+
+async function checkProviders(config: Config, live: boolean, opts: { probe: boolean; skipImages: boolean }): Promise<void> {
+  const env = PROVIDER_IDS.filter((id) => config.envKeys[id]);
+  const replit = PROVIDER_IDS.filter((id) => config.replitAi[id]);
+  for (const name of ['ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL']) {
+    if (process.env[name]?.trim()) {
+      report({
+        level: 'warn',
+        name: 'Model providers',
+        detail: `${name} is set, so the vendor's SDK sends own-key requests to that address instead of the vendor`,
+        fix: `Remove the ${name} secret unless that is intended.`,
+      });
+    }
+  }
+
+  report(
+    replit.length
+      ? { level: 'ok', name: 'Replit AI Integrations', detail: `available for ${replit.map((id) => PROVIDER_LABELS[id]).join(', ')} (usage is billed to your Replit credits at the providers' prices)` }
+      : config.isReplit
+        ? {
+            level: 'info',
+            name: 'Replit AI Integrations',
+            detail: 'not enabled for this app',
+            fix: 'To pay for the AI with Replit credits instead of your own keys: ask Replit Agent to "use Replit AI Integrations for Anthropic, OpenAI and Gemini in this app", approve each provider in the Project Editor, then republish.',
+          }
+        : { level: 'info', name: 'Replit AI Integrations', detail: 'not available (the app does not run on Replit)' },
+  );
+
+  if (!live) {
+    for (const id of env) report({ level: 'ok', name: PROVIDER_LABELS[id], detail: 'key present in the environment (run with --live to try it with real requests)' });
+    if (env.length === 0 && replit.length === 0) {
+      report({
+        level: 'info',
+        name: 'Model providers',
+        detail: 'no provider key in the environment',
+        fix: 'Add at least one key in the dashboard (Settings, AI and spend) or as a secret: ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY; on Replit, Replit AI works without a key.',
+      });
+    }
+    console.log('       -> Keys saved in the dashboard are stored encrypted in the database; --live reads them (PostgreSQL only) and tries every source.');
     return;
   }
-  for (const id of present) {
-    const name = PROVIDER_LABELS[id];
-    if (!live) {
-      report({ level: 'ok', name, detail: 'key present in the environment (run with --live to verify it with the provider)' });
-      continue;
-    }
-    try {
-      await withTimeout(DEFAULT_FACTORIES[id](config.envKeys[id]!).validate(), 30_000, 'The credential check');
-      report({ level: 'ok', name, detail: 'key accepted by the provider' });
-    } catch (err) {
-      report({ level: 'warn', name, detail: `key was not accepted (${redactUrls(errorMessage(err)).split('\n')[0]})`, fix: 'Check the key, its billing status and its permissions.' });
-    }
+
+  const saved = await dashboardKeys(config);
+  const targets: LiveTarget[] = [];
+  for (const id of PROVIDER_IDS) {
+    if (config.envKeys[id]) targets.push({ source: 'keys', provider: id, key: config.envKeys[id]!, origin: 'environment' });
+    if (saved?.[id] && saved[id] !== config.envKeys[id]) targets.push({ source: 'keys', provider: id, key: saved[id]!, origin: 'dashboard' });
   }
+  for (const id of replit) targets.push({ source: 'replit', provider: id, key: config.replitAi[id]!.apiKey, endpoint: config.replitAi[id]!, origin: 'Replit' });
+  if (saved === null && config.databaseUrl) console.log('[info] Keys saved in the dashboard could not be read; only environment keys and Replit AI are checked.');
+  if (targets.length === 0) {
+    report({ level: 'info', name: 'Live AI check', detail: 'nothing to check: no key in the environment or the dashboard, and no Replit AI Integrations' });
+    return;
+  }
+  const estimate = estimateLiveSpend(targets, opts);
+  console.log(
+    `\nLive AI check: ${targets.length} source${targets.length === 1 ? '' : 's'}, ${estimate.requests} small requests, at most about $${estimate.usd.toFixed(2)} in total` +
+      `${opts.skipImages ? '' : ' (image generation is most of it; --no-images skips it)'}. Replit AI usage is billed to your Replit credits.\n`,
+  );
+  const { lines, spentUsd } = await runLiveChecks(targets, { ...opts, onLine: (line) => console.log(formatLiveLine(line)) });
+  const failed = lines.filter((l) => l.level === 'fail').length;
+  report({
+    level: failed ? 'warn' : 'ok',
+    name: 'Live AI check',
+    detail: `${lines.filter((l) => l.level === 'ok').length} ok, ${failed} failed, ${lines.filter((l) => l.level === 'skip').length} not run; spent about $${spentUsd.toFixed(4)}`,
+    fix: failed ? "Each [FAIL] line above names the request and the vendor's message. Replit-specific constants live in server/llm/replit.ts." : undefined,
+  });
 }
 
 function checkDashboard(config: Config): void {
@@ -315,6 +407,8 @@ function checkDashboard(config: Config): void {
 
 async function main(): Promise<void> {
   const live = process.argv.includes('--live');
+  const probe = process.argv.includes('--probe');
+  const skipImages = process.argv.includes('--no-images');
   setLogLevel('error');
   const config = loadConfig();
   console.log(`${config.appName} ${config.version} self-check${config.isReplit ? ' (Replit)' : ''}\n`);
@@ -324,7 +418,7 @@ async function main(): Promise<void> {
   checkSecrets(config);
   await checkDatabase(config);
   await checkBrowser(config);
-  await checkProviders(config, live);
+  await checkProviders(config, live, { probe, skipImages });
   checkDashboard(config);
 
   const failed = results.filter((r) => r.level === 'fail').length;

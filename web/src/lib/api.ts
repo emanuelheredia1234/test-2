@@ -2,6 +2,8 @@ import type {
   AccountEntry,
   AgentEvent,
   AgentStatus,
+  AiSource,
+  AiStatus,
   AppSettings,
   AppState,
   AuthState,
@@ -197,14 +199,17 @@ export function createApi(options: ApiOptions = {}) {
       /** Sends a labelled test message to the saved notification webhook. */
       notifyTest: () => post<NotifyTestResult>('/api/settings/notify-test'),
     },
-    /** AI calls, tokens and cost per provider, model and role over the last `days` days. */
+    /** AI calls, tokens and cost per provider, model, role and billing source over the last `days` days. */
     usage: (q: { days?: number } = {}, signal?: AbortSignal) => get<UsageSummary>('/api/usage', q, signal),
+    /** Which source pays for the AI (own keys or Replit credits); choose it with settings.patch({ aiSource }). */
+    ai: (signal?: AbortSignal) => get<AiStatus>('/api/ai', undefined, signal),
     providers: {
       list: (signal?: AbortSignal) => get<ProviderStatus[]>('/api/providers', undefined, signal),
       setKey: (provider: ProviderId, apiKey: string) => put<ProviderStatus>(`/api/providers/${provider}/key`, { apiKey }),
       removeKey: (provider: ProviderId) => request<ProviderStatus>('DELETE', `/api/providers/${provider}/key`),
-      models: (provider: ProviderId, signal?: AbortSignal) =>
-        get<ModelInfo[]>(`/api/providers/${provider}/models`, undefined, signal),
+      /** The models of the owner's key, or with source 'replit' the models offered through Replit. */
+      models: (provider: ProviderId, signal?: AbortSignal, source: AiSource = 'keys') =>
+        get<ModelInfo[]>(`/api/providers/${provider}/models`, source === 'replit' ? { source } : undefined, signal),
     },
     agent: {
       enable: () => post<AgentStatus>('/api/agent/enable'),

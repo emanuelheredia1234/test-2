@@ -22,6 +22,7 @@ import type {
   ModelRole,
   ProductBrief,
   ProviderId,
+  AiSource,
   Run,
   RunKind,
   RunStatus,
@@ -450,6 +451,8 @@ export interface NewUsage {
   cachedTokens?: number;
   outputTokens: number;
   costUsd: number;
+  /** Who billed the call (default 'keys': the owner's own key). */
+  billing?: AiSource;
 }
 
 export interface ReposOptions {
@@ -1424,8 +1427,8 @@ export function createRepos(db: Db, box: CryptoBox, opts: ReposOptions) {
   const usage = {
     async add(input: NewUsage): Promise<void> {
       await db.query(
-        `INSERT INTO usage (run_id, campaign_id, provider, model, role, input_tokens, cached_tokens, output_tokens, cost_usd)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        `INSERT INTO usage (run_id, campaign_id, provider, model, role, input_tokens, cached_tokens, output_tokens, cost_usd, billing)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
         [
           input.runId ?? null,
           input.campaignId ?? null,
@@ -1436,6 +1439,7 @@ export function createRepos(db: Db, box: CryptoBox, opts: ReposOptions) {
           Math.round(input.cachedTokens ?? 0),
           Math.round(input.outputTokens),
           input.costUsd,
+          input.billing === 'replit' ? 'replit' : 'keys',
         ],
       );
     },
@@ -1444,16 +1448,16 @@ export function createRepos(db: Db, box: CryptoBox, opts: ReposOptions) {
       const rows = await db.query<{ total: number }>('SELECT coalesce(sum(cost_usd), 0)::float8 AS total FROM usage WHERE ts >= $1', [since]);
       return rows[0]?.total ?? 0;
     },
-    /** Calls, tokens and cost per provider, model and role since `since`, most expensive first. */
+    /** Calls, tokens and cost per provider, model, role and billing source since `since`, most expensive first. */
     async breakdown(since: Date): Promise<UsageRow[]> {
       const rows = await db.query<{
-        provider: string; model: string; role: string; calls: number;
+        provider: string; model: string; role: string; billing: string; calls: number;
         input_tokens: number; cached_tokens: number; output_tokens: number; cost_usd: number;
       }>(
-        `SELECT provider, model, role, count(*)::int AS calls,
+        `SELECT provider, model, role, billing, count(*)::int AS calls,
                 coalesce(sum(input_tokens), 0)::float8 AS input_tokens, coalesce(sum(cached_tokens), 0)::float8 AS cached_tokens,
                 coalesce(sum(output_tokens), 0)::float8 AS output_tokens, coalesce(sum(cost_usd), 0)::float8 AS cost_usd
-         FROM usage WHERE ts >= $1 GROUP BY provider, model, role ORDER BY cost_usd DESC, calls DESC, provider, model, role`,
+         FROM usage WHERE ts >= $1 GROUP BY provider, model, role, billing ORDER BY cost_usd DESC, calls DESC, provider, model, role, billing`,
         [since],
       );
       return rows.map((r) => ({
@@ -1465,6 +1469,7 @@ export function createRepos(db: Db, box: CryptoBox, opts: ReposOptions) {
         cachedTokens: r.cached_tokens,
         outputTokens: r.output_tokens,
         costUsd: r.cost_usd,
+        billing: r.billing === 'replit' ? ('replit' as const) : ('keys' as const),
       }));
     },
   };

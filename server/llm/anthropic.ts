@@ -18,7 +18,9 @@ import type {
 import type { ModelInfo, ModelRole } from '../../shared/types';
 import { createLogger } from '../util/log';
 import { errorMessage, isPlainObject, truncate } from '../util/misc';
+import { createDegrader, type OptionalFeature } from './degrade';
 import type { ProviderPricing } from './pricing';
+import { REPLIT_CAPABILITIES, REPLIT_DEFAULTS, replitModelInfos, scrubGateway } from './replit';
 import { retryAfterFromHeaders } from './retry-after';
 import {
   LlmError,
@@ -26,6 +28,7 @@ import {
   type LlmErrorKind,
   type LlmRequest,
   type LlmResponse,
+  type LlmProvider,
   type ProviderFactory,
   type StopReason,
   type ToolCall,
@@ -76,6 +79,8 @@ export const ANTHROPIC_PRICING: ProviderPricing = {
     'claude-opus-5-5': { input: 4, output: 20, cachedInput: 0.2, cacheWrite: 5 },
     'claude-opus-5': { input: 5, output: 25, cachedInput: 0.5, cacheWrite: 6.25 },
     'claude-opus-4': { input: 5, output: 25, cachedInput: 0.5, cacheWrite: 6.25 },
+    // Opus 4.1 (retired, still on Replit's list) kept its launch price.
+    'claude-opus-4-1': { input: 15, output: 75, cachedInput: 1.5, cacheWrite: 18.75 },
     'claude-sonnet-5-5': { input: 2, output: 10, cachedInput: 0.1, cacheWrite: 2.5 },
     'claude-sonnet-5': { input: 2, output: 10, cachedInput: 0.2, cacheWrite: 2.5 },
     'claude-sonnet-4': { input: 3, output: 15, cachedInput: 0.3, cacheWrite: 3.75 },
@@ -184,14 +189,14 @@ function buildParams(req: LlmRequest): MessageCreateParamsNonStreaming {
   return params;
 }
 
-async function send(client: Anthropic, params: MessageCreateParamsNonStreaming, signal: AbortSignal | undefined): Promise<BetaMessage> {
+async function send(client: Anthropic, params: MessageCreateParamsNonStreaming, signal: AbortSignal | undefined, mayStream = true): Promise<BetaMessage> {
   // The SDK timeout bounds a stream only until its headers arrive; this deadline covers the whole request.
   const deadline = new AbortController();
   const deadlineMs = Math.min(MAX_REQUEST_DEADLINE_MS, Math.max(REQUEST_TIMEOUT_MS, params.max_tokens * DEADLINE_MS_PER_TOKEN));
   const timer = setTimeout(() => deadline.abort(), deadlineMs);
   const options = { signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal };
   try {
-    if (params.max_tokens > STREAM_ABOVE_TOKENS) return await client.beta.messages.stream(params, options).finalMessage();
+    if (mayStream && params.max_tokens > STREAM_ABOVE_TOKENS) return await client.beta.messages.stream(params, options).finalMessage();
     return await client.beta.messages.create(params, options);
   } catch (err) {
     throw toLlmError(err, signal, deadline.signal.aborted ? deadlineMs : undefined);
@@ -364,15 +369,87 @@ function toLlmError(err: unknown, signal?: AbortSignal, timedOutAfterMs?: number
   return new LlmError(PROVIDER, 'unknown', `Anthropic request failed: ${truncate(errorMessage(err), 500)}`);
 }
 
-export const createAnthropicProvider: ProviderFactory = (apiKey) => {
+// ───────────────────────────────────────────────────────────── gateway (Replit AI Integrations)
+
+type Params = MessageCreateParamsNonStreaming;
+const DYNAMIC_SEARCH = 'web_search_20260318';
+
+function hasCacheControl(p: Params): boolean {
+  return JSON.stringify([p.system ?? null, p.messages]).includes('"cache_control"');
+}
+
+function withoutCacheControl(p: Params): Params {
+  const clean = <T>(blocks: T): T =>
+    (Array.isArray(blocks) ? blocks.map((b: unknown) => (isPlainObject(b) && 'cache_control' in b ? (({ cache_control: _, ...rest }) => rest)(b) : b)) : blocks) as T;
+  const out: Params = { ...p, messages: p.messages.map((m) => ({ ...m, content: clean(m.content) }) as BetaMessageParam) };
+  if (p.system !== undefined) out.system = clean(p.system);
+  return out;
+}
+
+/** Optional parts of a request that a gateway may not accept (see server/llm/degrade.ts). */
+const GATEWAY_FEATURES: OptionalFeature<Params>[] = [
+  {
+    id: 'fallbacks',
+    label: 'the server-side fallback beta',
+    present: (p) => Boolean(p.betas?.length || p.fallbacks),
+    strip: ({ betas: _b, fallbacks: _f, ...rest }) => rest,
+    blame: /\bbetas?\b|anthropic-beta|\bfallbacks?\b/i,
+  },
+  { id: 'cache', label: 'prompt-cache markers', present: hasCacheControl, strip: withoutCacheControl, blame: /cache_control|prompt.?cach/i },
+  {
+    id: 'search-tool',
+    label: 'the dynamic-filtering web search tool',
+    present: (p) => Boolean(p.tools?.some((t) => 'type' in t && t.type === DYNAMIC_SEARCH)),
+    strip: (p) => ({
+      ...p,
+      tools: p.tools?.map((t): BetaToolUnion => ('type' in t && t.type === DYNAMIC_SEARCH ? { type: 'web_search_20250305', name: 'web_search', max_uses: WEB_SEARCH_MAX_USES } : t)),
+    }),
+    blame: new RegExp(DYNAMIC_SEARCH, 'i'),
+  },
+  { id: 'effort', label: 'the effort setting', present: (p) => p.output_config !== undefined, strip: ({ output_config: _, ...rest }) => rest, blame: /output_config|\beffort\b/i },
+  { id: 'thinking', label: 'the thinking setting', present: (p) => p.thinking !== undefined, strip: ({ thinking: _, ...rest }) => rest, blame: /\bthinking\b/i },
+];
+
+/** A gateway that cannot stream: a 4xx that mentions streaming, or a body the SDK could not read as a stream. */
+function streamRejected(err: LlmError): boolean {
+  if (err.kind === 'invalid_request') return /stream/i.test(err.message);
+  return err.kind === 'unknown' && /stream|event|\bSSE\b|JSON/i.test(err.message);
+}
+
+export const createAnthropicProvider: ProviderFactory = (apiKey, endpoint) => {
   const key = apiKey.trim();
   if (!key) throw new LlmError(PROVIDER, 'auth', 'No Anthropic API key was provided');
   // Retries belong to the brain (one retry policy across providers), so the SDK must not add its own.
-  const client = new Anthropic({ apiKey: key, timeout: REQUEST_TIMEOUT_MS, maxRetries: 0 });
+  const client = endpoint
+    ? new Anthropic({ apiKey: key, baseURL: endpoint.baseUrl, timeout: REQUEST_TIMEOUT_MS, maxRetries: 0 })
+    : new Anthropic({ apiKey: key, timeout: REQUEST_TIMEOUT_MS, maxRetries: 0 });
+  const replit = endpoint?.profile === 'replit';
+  const scrub = (m: string) => scrubGateway(m, endpoint ? { apiKey: key, baseUrl: endpoint.baseUrl } : null);
+  const gateway = endpoint ? createDegrader(PROVIDER, GATEWAY_FEATURES, log, scrub) : null;
+  /** Gateway facts learned at run time (no streaming, no model listing), for the self-check. */
+  const notes = new Set<string>();
+  let streaming = true;
+
+  async function viaGateway(params: Params, signal: AbortSignal | undefined): Promise<BetaMessage> {
+    if (!streaming || params.max_tokens <= STREAM_ABOVE_TOKENS) return send(client, params, signal, false);
+    try {
+      return await send(client, params, signal);
+    } catch (err) {
+      if (!(err instanceof LlmError) || !streamRejected(err)) throw err;
+      // The gateway said so itself: remembered at once, even if the complete request then fails for another reason.
+      streaming = false;
+      notes.add('streaming');
+      log.warn(`the gateway did not stream (${truncate(scrub(err.message), 300)}); sending complete requests from now on`);
+      return send(client, params, signal, false);
+    }
+  }
+
+  const dispatch = (params: Params, signal: AbortSignal | undefined): Promise<BetaMessage> =>
+    gateway ? gateway.send(params, (p) => viaGateway(p, signal)) : send(client, params, signal);
 
   async function call(req: LlmRequest): Promise<LlmResponse> {
     const params = buildParams(req);
-    let message = await send(client, params, req.signal);
+    let message = await dispatch(params, req.signal);
     const blocks = [...message.content];
     let usage = usageOf(message.usage);
     const history: BetaMessageParam[] = [...params.messages];
@@ -389,7 +466,7 @@ export const createAnthropicProvider: ProviderFactory = (apiKey) => {
       const resume: MessageCreateParamsNonStreaming = { ...params, messages: [...history] };
       if (container) resume.container = container;
       try {
-        message = await send(client, resume, req.signal);
+        message = await dispatch(resume, req.signal);
       } catch (err) {
         // The earlier requests of this call were billed: hand their usage to the brain with the error.
         throw toLlmError(err, req.signal).withDetails({ billedUsage: usage, billedModel: message.model });
@@ -419,7 +496,12 @@ export const createAnthropicProvider: ProviderFactory = (apiKey) => {
         (m.lifecycle === 'deprecated' ? deprecated : active).push(info);
       }
     } catch (err) {
-      throw toLlmError(err);
+      const e = toLlmError(err);
+      if (!replit || e.kind === 'aborted') throw e;
+      // Model listing through Replit is not documented: fall back to the models Replit publishes.
+      if (!notes.has('model listing')) log.warn(`the gateway did not list models (${truncate(scrub(e.message), 300)}); using Replit's published list`);
+      notes.add('model listing');
+      return replitModelInfos(PROVIDER);
     }
     return [...active, ...deprecated];
   }
@@ -432,11 +514,17 @@ export const createAnthropicProvider: ProviderFactory = (apiKey) => {
     }
   }
 
-  return {
+  const provider: LlmProvider = {
     id: PROVIDER,
     call,
     listModels,
     validate,
-    defaults: () => ({ ...ANTHROPIC_DEFAULTS }),
+    defaults: () => ({ ...(replit ? REPLIT_DEFAULTS.anthropic : ANTHROPIC_DEFAULTS) }),
+  };
+  if (!endpoint) return provider;
+  return {
+    ...provider,
+    webSearch: !replit || endpoint.probe === true || REPLIT_CAPABILITIES.anthropic.includes('search'),
+    degraded: () => [...(gateway?.dropped() ?? []), ...notes],
   };
 };

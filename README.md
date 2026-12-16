@@ -5,8 +5,9 @@ what you sell. It works out who buys it and why, builds landing pages and tracke
 web through a real browser, collects leads, measures what works, and keeps learning how to sell better. You can
 watch its browser live from your phone and take the wheel at any time.
 
-You power it with your own Anthropic, OpenAI and Google API keys. It runs as one Node.js process plus a PostgreSQL
-database, and is set up to be hosted on Replit.
+You power it with your own Anthropic, OpenAI and Google API keys or, on Replit, with Replit AI (billed to your
+Replit credits, no key needed), and you can switch between the two at any time. It runs as one Node.js process plus a
+PostgreSQL database, and is set up to be hosted on Replit.
 
 ## What it does
 
@@ -50,7 +51,8 @@ anything that is wrong. `replit.md` has the details for the Replit Agent.
 The dashboard walks you through four steps:
 
 1. **Password.** If you did not set `ADMIN_PASSWORD`, enter the one-time setup code printed in the server log.
-2. **AI keys.** Add at least one of Anthropic, OpenAI or Google. More keys give it more abilities (see below).
+2. **AI.** On Replit with Replit AI turned on, choose **Use Replit credits** (no key needed) or **Use my own API
+   keys**. With own keys, add at least one of Anthropic, OpenAI or Google. More keys give it more abilities (see below).
 3. **Your product.** A website address and/or files, what counts as a sale, and the link buyers should end up on.
 4. **Your business and how much freedom it has.** The name and contact email it may use, and the autonomy mode.
 
@@ -68,6 +70,31 @@ Then it starts working. Open **Live** to watch.
 You can pin a different model for any role in Settings. If a provider is down or a key stops working, the agent
 falls back to the next provider. YouTube video analysis and deep research need a Google key; image generation
 needs a Google or OpenAI key.
+
+### Replit AI: paying with Replit credits instead of keys
+
+On Replit the agent can think through **Replit AI Integrations**: Replit's own access to the Anthropic, OpenAI and
+Google models, with no API key of yours. Replit bills the usage to your Replit credits at the providers' public
+prices (no markup and no free allowance are stated), and shows it on Replit's usage page per app. It counts against
+the same daily AI budget in Settings as own-key usage.
+
+- **Turn it on.** Replit AI Integrations is available on the Core plan (on Pro and Enterprise an organisation admin
+  enables it; not on Starter). In the Replit workspace, ask Replit Agent to "use Replit AI Integrations for Anthropic,
+  OpenAI and Gemini in this app", approve each provider in the confirmation the Project Editor shows, then publish
+  again. Replit then sets an access token and a gateway address per provider in the app's environment
+  (`AI_INTEGRATIONS_ANTHROPIC_API_KEY` + `AI_INTEGRATIONS_ANTHROPIC_BASE_URL`, and the same for `OPENAI` and `GEMINI`);
+  Rainmaker detects them on start. `npm run doctor` says whether it sees them.
+- **The switch.** Settings, AI and spend, **Who pays for the AI**: *Replit credits* or *my own API keys*. Your keys
+  stay saved either way; switching back and forth loses nothing. Without a choice, own keys are used when you have
+  any, and Replit AI when you have none. Pinned models are kept per source, so a model you pinned for your own key is
+  never sent to Replit. The spend view shows which calls were billed to Replit and which to your keys.
+- **Models.** Replit offers an older, narrower catalogue than the defaults above. Through Replit the defaults are
+  Claude Opus 5 (agent, research) and Claude Haiku 4.5 (fast), GPT-6 Astra and GPT-6 Luna, Gemini 3.1 Pro Preview and
+  Gemini 3.7 Flash, and images with Gemini 3 Pro Image or GPT Image 2.
+- **What it cannot do.** Replit documents text, web search (Anthropic) and image generation (OpenAI, Google). YouTube
+  video analysis and deep research are not offered through Replit; when you have an own Google key, those jobs use it
+  (billed to your key) and Settings says so; otherwise they are unavailable. Run `npm run doctor -- --live` on Replit
+  to see exactly what works there.
 
 ### Autonomy and money
 
@@ -101,6 +128,7 @@ All optional except where noted.
 | `APP_SECRET` | Master secret for encrypting stored keys, passwords and browser logins. Set it once and keep it. |
 | `ADMIN_PASSWORD` | Dashboard password. Without it the first visitor needs the setup code from the server log. |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | Provider keys. A key saved in the dashboard takes precedence. |
+| `AI_INTEGRATIONS_<ANTHROPIC\|OPENAI\|GEMINI>_API_KEY` and `..._BASE_URL` | Set by Replit when you approve Replit AI Integrations; makes Replit AI available (see above). |
 | `PORT`, `HOST` | Listen address (default `0.0.0.0:5000`). |
 | `PUBLIC_BASE_URL` | Public origin of the app, used in links. Detected automatically on Replit. |
 | `TRUST_PROXY` | How many reverse proxies sit in front of the app (default `1`, which fits Replit). Use `0` when clients connect directly. Login rate limits and visitor counts depend on it. |
@@ -122,6 +150,11 @@ npm run build
 npm run doctor
 npm start
 ```
+
+`npm run doctor -- --live` also tries every configured AI source (keys in the environment or saved in the
+dashboard, and Replit AI) with tiny real requests, one capability at a time, and prints ok, failed (with the
+provider's message) or not offered for each. It says what it will spend first (a few cents; `--no-images` skips the
+image generation, which is most of it; `--probe` also tries what Replit does not document).
 
 For development, `npm run dev` runs the server from source and `npm run dev:web` runs the dashboard with hot reload.
 

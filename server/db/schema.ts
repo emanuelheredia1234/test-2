@@ -291,4 +291,11 @@ CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
 ALTER TABLE help_requests ADD COLUMN IF NOT EXISTS action jsonb;
 `,
   },
+  {
+    id: '003_usage_billing',
+    sql: `
+-- Who billed a model call: the owner's own key ('keys') or Replit AI Integrations ('replit', Replit credits).
+ALTER TABLE usage ADD COLUMN IF NOT EXISTS billing text NOT NULL DEFAULT 'keys';
+`,
+  },
 ];

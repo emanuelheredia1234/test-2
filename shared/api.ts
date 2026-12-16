@@ -26,8 +26,12 @@
  *   GET    /api/providers                      → ProviderStatus[]
  *   PUT    /api/providers/:id/key SetKeyBody   → ProviderStatus     (validates the key by listing models)
  *   DELETE /api/providers/:id/key              → ProviderStatus
- *   GET    /api/providers/:id/models           → ModelInfo[]
- *   GET    /api/usage?days=                    → UsageSummary       (AI calls, tokens and cost per provider, model and role; days 1-365, default 30)
+ *   GET    /api/providers/:id/models?source=   → ModelInfo[]        (source "replit": the models offered through Replit AI Integrations;
+ *                                                 default: the models of the owner's own key)
+ *   GET    /api/usage?days=                    → UsageSummary       (AI calls, tokens and cost per provider, model, role and billing
+ *                                                 source; days 1-365, default 30)
+ *   GET    /api/ai                             → AiStatus           (which source pays for the AI: own keys or Replit credits; choose it
+ *                                                 with PATCH /api/settings { aiSource })
  *
  *  Agent control
  *   POST   /api/agent/enable                   → AgentStatus        (owner switch on; starts working)
@@ -128,6 +132,7 @@
 import type {
   AccountEntry,
   AgentEvent,
+  AiSource,
   AppSettings,
   BrowserStatus,
   BusinessIdentity,
@@ -168,11 +173,13 @@ export interface ChangePasswordBody {
 // ── settings / providers
 /**
  * PATCH /api/settings body: any subset of AppSettings, merged into the stored settings (nested objects too).
- * `models.<role>: null` removes the pin for that role, so the job goes back to the automatic choice.
+ * `models.<role>: null` removes the pin for that role, so the job goes back to the automatic choice (the same for
+ * `replitModels`, the pins used while the AI runs through Replit). `aiSource: null` goes back to the automatic source.
  * `notifyWebhookUrl` and `browser.cdpUrl` accept '' or null to clear them.
  */
-export type SettingsPatch = Partial<Omit<AppSettings, 'models' | 'business' | 'learning' | 'review' | 'browser'>> & {
+export type SettingsPatch = Partial<Omit<AppSettings, 'models' | 'replitModels' | 'business' | 'learning' | 'review' | 'browser'>> & {
   models?: Partial<Record<ModelRole, ModelChoice | null>>;
+  replitModels?: Partial<Record<ModelRole, ModelChoice | null>>;
   business?: Partial<BusinessIdentity>;
   learning?: Partial<AppSettings['learning']>;
   review?: Partial<AppSettings['review']>;
@@ -202,6 +209,8 @@ export interface UsageRow {
   cachedTokens: number;
   outputTokens: number;
   costUsd: number;
+  /** Who billed the calls: the owner's own key ('keys') or Replit credits ('replit'). Missing = 'keys'. */
+  billing?: AiSource;
 }
 
 export interface UsageSummary {
@@ -211,6 +220,8 @@ export interface UsageSummary {
   /** Most expensive first. */
   rows: UsageRow[];
   totals: { calls: number; inputTokens: number; cachedTokens: number; outputTokens: number; costUsd: number };
+  /** Cost (USD) of the period per billing source. */
+  bySource?: Record<AiSource, number>;
 }
 
 // ── campaigns
