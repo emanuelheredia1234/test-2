@@ -1,0 +1,167 @@
+== which
+/repl/tools/bin/chromium
+== realpath
+/repl/ctls/s6l02ggv10daq51wra2mhlj7xza2h3vg-chromium/bin/chromium
+== PATH
+/home/runner/.nix-profile/bin
+/nix/store/ycynijfvibahcxvzjp0b16qiirh3vcs6-npx/bin
+/home/runner/workspace/.config/npm/node_global/bin
+/home/runner/workspace/node_modules/.bin
+/nix/store/fsfq7bzqi0d3yl21af1scambbf6nkrqf-nodejs-22.24.0-wrapped/bin
+/nix/store/1xk3mgscq548ypyrgm2n5kwdii92w9ql-bun-1.3.6/bin
+/nix/store/l3dlrqj4r98hiqcxd19hyqg9fhyhqck3-pnpm-10.26.1/bin
+/nix/store/qfnfi7f0k0yvvpn0609kdgci78h9jk6b-yarn-1.22.22/bin
+/nix/store/v6x1p87rfxvhaj5id5z7as37q67998k2-prettier-3.6.2/bin
+/nix/store/bgwr5i8jf8jpg75rr53rz3fqv5k8yrwp-postgresql-16.10/bin
+/nix/store/5akgdj9s27pyc0k16vfgw07skrvagpfr-pid1/bin
+/nix/store/13p7jg79p4yxdkdk6iih447b88ys6ms3-replit-runtime-path/bin
+/usr/local/sbin
+/usr/local/bin
+/usr/sbin
+/usr/bin
+/sbin
+/bin
+/repl/tools/bin
+== repl tools
+total 176
+dr-xr-xr-x   2 runner runner   573 Jan  1  1970 .
+dr-xr-xr-x 649 runner runner 43554 Jan  1  1970 ..
+lrwxrwxrwx   1 runner runner    53 Jan  1  1970 az -> /repl/ctls/flsli5spghx42dgdr2qfl8mz6jz4vs4z-az/bin/az
+lrwxrwxrwx   1 runner runner    60 Jan  1  1970 bt -> /repl/ctls/mf5qy81ml36jaa3c7gprz6v3hd87wznb-bt-0.16.2/bin/bt
+lrwxrwxrwx   1 runner runner    65 Jan  1  1970 chromium -> /repl/ctls/s6l02ggv10daq51wra2mhlj7xza2h3vg-chromium/bin/chromium
+lrwxrwxrwx   1 runner runner    79 Jan  1  1970 chromium-webgpu -> /repl/ctls/lwd0y9h1h60cdc3wxfsi62i79fdbxws4-chromium-webgpu/bin/chromium-webgpu
+lrwxrwxrwx   1 runner runner    57 Jan  1  1970 curl -> /repl/ctls/i2f1xlm63mzw9l7x80mizhhcvvln6yjw-curl/bin/curl
+lrwxrwxrwx   1 runner runner    69 Jan  1  1970 databricks -> /repl/ctls/261xmvb81wwxc7bmd3ag3xwql9p48mjj-databricks/bin/databricks
+lrwxrwxrwx   1 runner runner    71 Jan  1  1970 ffmpeg -> /repl/ctls/7bkyv5w5fwijn8mgsqdqpmcd88gvr520-ffmpeg-9.0.2-bin/bin/ffmpeg
+lrwxrwxrwx   1 runner runner    72 Jan  1  1970 ffprobe -> /repl/ctls/7bkyv5w5fwijn8mgsqdqpmcd88gvr520-ffmpeg-9.0.2-bin/bin/ffprobe
+lrwxrwxrwx   1 runner runner    62 Jan  1  1970 file -> /repl/ctls/k68d9fb7wdrpy4pkzdmy8zqv1r4f8qqc-file-5.48/bin/file
+lrwxrwxrwx   1 runner runner    61 Jan  1  1970 gcloud -> /repl/ctls/2920rf2j5qwsfvm5i1vp2067lxqr7syl-gcloud/bin/gcloud
+lrwxrwxrwx   1 runner runner    53 Jan  1  1970 gh -> /repl/ctls/k98knig126fvg7s1lv6hgcwjka7kd25p-gh/bin/gh
+lrwxrwxrwx   1 runner runner    65 Jan  1  1970 gh-stack -> /repl/ctls/brr39px522m3iszl346c6fkkb1q4110h-gh-stack/bin/gh-stack
+lrwxrwxrwx   1 runner runner    55 Jan  1  1970 git -> /repl/ctls/g2csks6sfqq7r0cc00spgymzsah3xdpc-git/bin/git
+lrwxrwxrwx   1 runner runner    57 Jan  1  1970 glab -> /repl/ctls/hizppwlwx972ah20n6wyq7vvq8r2b0yb-glab/bin/glab
+lrwxrwxrwx   1 runner runner    53 Jan  1  1970 go -> /repl/ctls/5py9cff2z6vc98kwrlh5c4p4ghr30lnn-go/bin/go
+lrwxrwxrwx   1 runner runner    63 Jan  1  1970 jq -> /repl/ctls/0vvpq4547vfdln9nqsxvk8fmhvjl72np-jq-1.8.2-bin/bin/jq
+lrwxrwxrwx   1 runner runner    73 Jan  1  1970 lim -> /repl/ctls/58ydagpv3sjv6n0199ifsipdmm9ksxlh-mobile-preview-0.69.0/bin/lim
+lrwxrwxrwx   1 runner runner    64 Jan  1  1970 lsof -> /repl/ctls/v1phsi8s553gn2mz98y92kwylrlyi990-lsof-4.99.7/bin/lsof
+lrwxrwxrwx   1 runner runner    84 Jan  1  1970 mobile-preview -> /repl/ctls/58ydagpv3sjv6n0199ifsipdmm9ksxlh-mobile-preview-0.69.0/bin/mobile-preview
+lrwxrwxrwx   1 runner runner    73 Jan  1  1970 nc -> /repl/ctls/l11wnapa4mn4iblfbczlmjjf9g8ni5yr-netcat-openbsd-1.238-1/bin/nc
+lrwxrwxrwx   1 runner runner    62 Jan  1  1970 pup -> /repl/ctls/jld65xfdri22r0cldxlrjfyw3f9wmpzs-pup-0.64.0/bin/pup
+lrwxrwxrwx   1 runner runner    63 Jan  1  1970 python3 -> /repl/ctls/58q2hcqfq8a1pm6lyn5gbdzv2qj4b531-python3/bin/python3
+lrwxrwxrwx   1 runner runner    65 Jan  1  1970 rg -> /repl/ctls/ma45yy5f1xg19xcxx55z16qlhl180dp3-ripgrep-16.0.0/bin/rg
+lrwxrwxrwx   1 runner runner    68 Jan  1  1970 snouty -> /repl/ctls/xgv8sj2dni4ynb343dr0xq5brvpaywxq-snouty-0.11.0/bin/snouty
+lrwxrwxrwx   1 runner runner    73 Jan  1  1970 sqlite3 -> /repl/ctls/79pmwzd5ic5q6vw0d99mg6arps0yyzlj-sqlite-3.54.0-bin/bin/sqlite3
+lrwxrwxrwx   1 runner runner    65 Jan  1  1970 strace -> /repl/ctls/l6fs3r4m651cc3f6awpf38lpli5ssvm4-strace-7.3/bin/strace
+lrwxrwxrwx   1 runner runner    63 Jan  1  1970 tree -> /repl/ctls/k5gw67dg7sy8yn1209jnhrgssflg27ks-tree-2.3.2/bin/tree
+lrwxrwxrwx   1 runner runner    63 Jan  1  1970 unzip -> /repl/ctls/i7hk9cvz677an62l0qf0gk0cpcg7p80j-unzip-6.0/bin/unzip
+lrwxrwxrwx   1 runner runner    57 Jan  1  1970 wget -> /repl/ctls/jb4s3g9zfzp2kyb3pkrsba9r7f8yl2zp-wget/bin/wget
+lrwxrwxrwx   1 runner runner    64 Jan  1  1970 which -> /repl/ctls/ssn6n680c9g87kqj7j3jcnkbyi74xn6k-which-2.25/bin/which
+lrwxrwxrwx   1 runner runner    63 Jan  1  1970 yq -> /repl/ctls/d85m0f9bizhgn2cp3smldfg516wdiink-yq-go-4.54.1/bin/yq
+lrwxrwxrwx   1 runner runner    59 Jan  1  1970 zip -> /repl/ctls/rwpxjkwnnah7f2g8lg9767py9zdh6jbr-zip-3.0/bin/zip
+== nix store chromium
+/nix/store/1nli7iahhxsz0m3icwa444bv5q16zn58-chromium-unwrapped-131.0.6778.204-sandbox
+/nix/store/3iddmc2cy4gb4ki0qkigm1yd8pdndw9j-chromium-unwrapped-131.0.6778.204
+/nix/store/4y5qvjrb0fdwrwrhxxxlj0i6nig6y7v0-playwright-chromium-cjk-1.64.1-1248
+/nix/store/jmlr88q0l9zj97rn7mn4394r79gr5yys-chromium-131.0.6778.204-sandbox
+/nix/store/khk7xpgsm5insk81azy9d560yq4npf77-chromium-131.0.6778.204
+== nix profile
+== env
+NIX_CONFIG=store = local-overlay://?check-mount=false&lower-store=local%3Froot%3D%2Fmnt%2Fnix-system%26read-only%3Dtrue&real=%2Fnix%2Fstore&state=%2Fnix%2Fvar%2Fnix-local&upper-layer=%2Fmnt%2Fnix%2Fstore
+NIX_PATH=nixpkgs=/nix/store/0sy4vanfghgmv5yvdi8k7gyd1zqlyjmq-replit-channels/nixpkgs-stable-25_11:/nix/store/0sy4vanfghgmv5yvdi8k7gyd1zqlyjmq-replit-channels
+NIXPKGS_ALLOW_UNFREE=1
+NIX_REMOTE=local-overlay://?check-mount=false&lower-store=local%3Froot%3D%2Fmnt%2Fnix-system%26read-only%3Dtrue&real=%2Fnix%2Fstore&state=%2Fnix%2Fvar%2Fnix-local&upper-layer=%2Fmnt%2Fnix%2Fstore
+REPL_HOME=/home/runner/workspace
+REPL_ID=34719e58-e39d-477a-b078-6b2e993704c4
+REPL_IN_MICROVM=true
+REPLIT_AGENT_GIT_PROXY_GITCONFIG=/run/replit/agent-git-proxy.gitconfig
+REPLIT_ARTIFACT_ROUTER=/nix/store/cxjlpylpjdr36anw7h2m8xwragzb0jqw-artifact-router-0.1.0/bin/artifact-router
+REPLIT_ASKPASS_PID2_SESSION=agent-44380301-VvZbqr7iLd8iE97_M0KDq
+REPLIT_BASHRC=/nix/store/ic0b80varz2v8sn98k4vvrs0s1r4jans-replit-bashrc/bashrc
+REPLIT_BITBUCKET_GIT_PROXY=0
+REPLIT_CLI=/nix/store/xkc9bhaf3s3whqg2w0f2spwlqfy9mkaj-replit-cli-0.0.1/bin/replit
+REPLIT_CLUSTER=riker
+REPLIT_CONNECTOR_MODE=legacy
+REPLIT_CONNECTORS_HOSTNAME=connectors.replit.com
+REPLIT_CONNECTOR_TOOLS_PATH=/repl/tools/bin
+REPLIT_CONTAINER=repl
+REPLIT_DB_URL=[REDACTED]
+REPLIT_DEV_DOMAIN=34719e58-e39d-477a-b078-6b2e993704c4-00-cky3cv27fx8v.riker.replit.dev
+REPLIT_DOMAINS=34719e58-e39d-477a-b078-6b2e993704c4-00-cky3cv27fx8v.riker.replit.dev
+REPLIT_ENABLE_INSTRUMENTATION=1
+REPLIT_ENVIRONMENT=production
+REPLIT_EXPO_DEV_DOMAIN=34719e58-e39d-477a-b078-6b2e993704c4-00-cky3cv27fx8v.expo.riker.replit.dev
+REPLIT_GENERATED_SSL_CERT_DIR=/etc/ssl/certs
+REPLIT_GITHUB_CLI_PROXY=1
+REPLIT_GIT_PROXY=1
+REPLIT_GIT_PROXY_SOURCE_ORIGINS=[]
+REPLIT_HELIUM_ENABLED=true
+REPLIT_HELIUM_USER_QUOTA_BYTES=21474836480
+REPLIT_LD_AUDIT=/nix/store/sj11ljhx4n79h9g0167f8lg8hp7n545m-replit_rtld_loader-1/rtld_loader.so
+REPLIT_NIX_CHANNEL=stable-25_11
+REPLIT_NIX_PACKAGE_STORE_ROOT=/mnt
+REPLIT_PID1_NIX_BIN_DIR=/nix/store/b8f443595hdyw10rkwgdchi6g7gpq70c-determinate-nix-3.25.0/bin
+REPLIT_PID1_VERSION=0.0.1006
+REPLIT_PID2=true
+REPLIT_PROJECT_GIT_PROXY=0
+REPLIT_RIPPKGS_INDICES=/nix/store/439zrrs0y1sd2n9373bij33pwcs1nlky-rippkgs-indices
+REPLIT_RTLD_LOADER=1
+REPLIT_RUN_PATH=/run/replit
+REPLIT_SEMGREP_RUNTIME_PATH=/nix/store/ij4jfbirb9acjlhnvgrzi3pzfprc7f7k-pid2-runtime-path/bin
+REPLIT_SESSION=agent-44380301-VvZbqr7iLd8iE97_M0KDq
+REPLIT_USER=hector2473hered
+REPLIT_USERID=44380301
+REPLIT_USER_RUN=/run/replit/user/44380301
+REPL_LANGUAGE=nix
+REPL_ORG_ID=ly2pyyetsp
+REPL_ORG_IS_ENTERPRISE=false
+REPL_ORG_TYPE=PERSONAL
+REPL_OWNER=hector2473hered
+REPL_OWNER_ID=44380301
+REPL_SLUG=workspace
+
+== (a) Published deployment logs since last publish
+Build/revision: 3949cf2e-7ba8-4da2-84c5-6d1c4555233c (Reserved VM, status: success, created 2026-12-16T01:22:48.523Z, updated 2026-12-16T01:25:17.503Z)
+Query window: 2026-12-16T01:22:48.523Z to 2026-12-16T01:39:02.083Z UTC (untruncated)
+"First-run" / "setup code" matches: none (0 entries)
+
+-- Browser / Chromium errors (7 entries):
+[2026-12-16T01:27:00.347Z ERROR] 2026-12-16T01:27:00.346Z ERROR [app:browser] Could not start the browser: No Chromium browser was found. Install Chromium (on Replit add the "chromium" Nix package), set CHROMIUM_PATH to its executable, or set a remote browser (CDP URL) in Settings.
+[2026-12-16T01:28:35.144Z ERROR] 2026-12-16T01:28:35.143Z ERROR [app:browser] Could not start the browser: No Chromium browser was found. Install Chromium (on Replit add the "chromium" Nix package), set CHROMIUM_PATH to its executable, or set a remote browser (CDP URL) in Settings.
+[2026-12-16T01:32:04.909Z ERROR] 2026-12-16T01:32:04.909Z ERROR [app:browser] Could not start the browser: No Chromium browser was found. Install Chromium (on Replit add the "chromium" Nix package), set CHROMIUM_PATH to its executable, or set a remote browser (CDP URL) in Settings.
+[2026-12-16T01:32:47.993Z ERROR] 2026-12-16T01:32:47.993Z ERROR [app:browser] Could not start the browser: No Chromium browser was found. Install Chromium (on Replit add the "chromium" Nix package), set CHROMIUM_PATH to its executable, or set a remote browser (CDP URL) in Settings.
+[2026-12-16T01:32:49.790Z ERROR] 2026-12-16T01:32:49.789Z ERROR [app:browser] Could not start the browser: No Chromium browser was found. Install Chromium (on Replit add the "chromium" Nix package), set CHROMIUM_PATH to its executable, or set a remote browser (CDP URL) in Settings.
+[2026-12-16T01:32:54.244Z ERROR] 2026-12-16T01:32:54.243Z ERROR [app:browser] Could not start the browser: No Chromium browser was found. Install Chromium (on Replit add the "chromium" Nix package), set CHROMIUM_PATH to its executable, or set a remote browser (CDP URL) in Settings.
+[2026-12-16T01:33:58.801Z ERROR] 2026-12-16T01:33:58.801Z ERROR [app:browser] Could not start the browser: No Chromium browser was found. Install Chromium (on Replit add the "chromium" Nix package), set CHROMIUM_PATH to its executable, or set a remote browser (CDP URL) in Settings.
+
+-- Startup healthcheck errors (before server finished booting):
+[2026-12-16T01:24:32.445Z ERROR] healthcheck failed error=healthcheck /: Get "http://127.0.0.1:1104/": dial tcp 127.0.0.1:1104: connect: connection refused
+[2026-12-16T01:24:32.453Z ERROR] healthcheck failed error=healthcheck / returned status 500
+... (39 identical status-500 lines from 01:24:32.453Z through 01:25:02.722Z)
+[2026-12-16T01:25:02.722Z ERROR] healthcheck failed error=healthcheck / returned status 500
+
+-- Other warnings / errors:
+[2026-12-16T01:25:02.135Z ERROR] (node:51) Warning: SECURITY WARNING: The SSL modes 'prefer', 'require', and 'verify-ca' are treated as aliases for 'verify-full'.
+[2026-12-16T01:25:02.135Z ERROR] In the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.
+[2026-12-16T01:25:02.135Z ERROR] To prepare for this change:
+[2026-12-16T01:25:02.135Z ERROR] - If you want the current behavior, explicitly use 'sslmode=verify-full'
+[2026-12-16T01:25:02.135Z ERROR] - If you want libpq compatibility now, use 'uselibpqcompat=true&sslmode=require'
+[2026-12-16T01:25:02.135Z ERROR] See https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.
+[2026-12-16T01:25:02.135Z ERROR] (Use `node --trace-warnings ...` to show where the warning was created)
+[2026-12-16T01:27:19.334Z ERROR] 2026-12-16T01:27:19.333Z WARN  [app:brain] anthropic/claude-opus-5-5 network: Could not reach the Anthropic API: terminated - retry 1/3 in 1.2s
+[2026-12-16T01:27:56.069Z ERROR] 2026-12-16T01:27:56.069Z WARN  [app:brain] google/gemini-pro-latest failed (auth): Gemini API 402: Your prepayment credits are depleted. Please go to AI Studio at https://aistudio.google.com/projects to manage your project and billing. Learn more at https://aistudio.google.com/docs/billing#prepay. (billing: add credits to the Google AI Studio project); trying the next provider
+[2026-12-16T01:28:24.235Z ERROR] 2026-12-16T01:28:24.234Z WARN  [app:brain] google/gemini-pro-latest failed (auth): Gemini API 402: Your prepayment credits are depleted. Please go to AI Studio at https://aistudio.google.com/projects to manage your project and billing. Learn more at https://aistudio.google.com/docs/billing#prepay. (billing: add credits to the Google AI Studio project); trying the next provider
+
+== (b) Explanation: Nix chromium in workspace vs published Reserved VM
+1. In the workspace, `which chromium` resolved only to `/repl/tools/bin/chromium` -> `/repl/ctls/s6l02ggv10daq51wra2mhlj7xza2h3vg-chromium/bin/chromium` (Chromium 159.0.8154.58). `/repl/tools/bin` is the Replit workspace connector/tools layer (`REPLIT_CONNECTOR_TOOLS_PATH=/repl/tools/bin`) and is not what `[nix] packages = ["chromium"]` provides.
+2. The Nix `chromium` package present in the project's Nix overlay store (`/mnt/nix/store`, mounted at `/nix/store`) is `/nix/store/khk7xpgsm5insk81azy9d560yq4npf77-chromium-131.0.6778.204/bin/chromium` (Chromium 131.0.6778.204, with `chromium-browser` symlinked next to it).
+3. Neither `/home/runner/.nix-profile/bin` nor any `/nix/store/*chromium*/bin` entry is on `PATH` — even after uninstalling and reinstalling `chromium` via Replit's system-dependency tooling. Only module bins (`nodejs-22`, `web`, `postgresql-16`), `pid1`, and `replit-runtime-path` are added to `PATH`.
+4. In the published Reserved VM deployment, `/repl/tools/bin/chromium` is absent (or not on the deployment run command's `PATH`), and the Nix `chromium` store path is likewise not on `PATH`, so the server's `PATH` lookup for `chromium` / `chromium-browser` / `google-chrome*` fails.
+5. Replit's docs do not guarantee a permanent `/nix/store/<hash>` path across future Nix channel changes, so setting `CHROMIUM_PATH` to `/nix/store/khk7xpgsm5insk81azy9d560yq4npf77-chromium-131.0.6778.204/bin/chromium` in the shared environment pins both workspace and published deployment to the installed Nix Chromium executable as long as that derivation stays unchanged.
+
+== Step 2: Configuration fix and doctor verification
+CHROMIUM_PATH=/nix/store/khk7xpgsm5insk81azy9d560yq4npf77-chromium-131.0.6778.204/bin/chromium (set in shared environment: development + production)
+Verified executable: /nix/store/khk7xpgsm5insk81azy9d560yq4npf77-chromium-131.0.6778.204/bin/chromium --version -> Chromium 131.0.6778.204
+
+Doctor Browser lines:
+[ ok ] Browser (/nix/store/khk7xpgsm5insk81azy9d560yq4npf77-chromium-131.0.6778.204/bin/chromium): Chromium 131.0.6778.204: renders, screenshots (10640 bytes) and streams live-view frames (9574 bytes)
+[ ok ] Web access from the browser: opened https://example.com (HTTP 200, "Example Domain")
