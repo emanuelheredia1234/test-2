@@ -9,7 +9,7 @@ packages = ["chromium"]
 [deployment]
 deploymentTarget = "vm"
 build = ["sh", "-c", "npm install && npm run build"]
-run = ["sh", "-c", "npm run doctor || true; npm run start"]
+run = ["sh", "-c", "npm run start"]
 
 [workflows]
 runButton = "Project"
