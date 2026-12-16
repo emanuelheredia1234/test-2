@@ -1,12 +1,12 @@
-import { ArrowRight, Link2, MessageCircle, Trash2 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { ArrowRight, Link2, Plus, Trash2 } from 'lucide-react';
+import { useState } from 'react';
 import type { Campaign, TrackedLink } from '../../../../shared/types';
 import { api } from '../../lib/api';
 import { formatCount, plural } from '../../lib/format';
 import { useAsyncAction } from '../../lib/hooks';
 import { toast } from '../../lib/toast';
 import { Badge } from '../ui/Badge';
-import { IconButton } from '../ui/Button';
+import { Button, IconButton } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { useConfirm } from '../ui/ConfirmDialog';
 import { CopyButton } from '../ui/CopyButton';
@@ -15,7 +15,8 @@ import { LoadingRegion, Skeleton } from '../ui/Skeleton';
 import { RelativeTime } from '../ui/RelativeTime';
 import { ErrorCard } from './ErrorCard';
 import { channelLabel, shortUrl } from './resultsLogic';
-import { useLinks } from './useResultsData';
+import { NewLinkSheet } from './NewLinkSheet';
+import { useLinks, usePages } from './useResultsData';
 
 function LinkRow({ link, max, onDeleted }: { link: TrackedLink; max: number; onDeleted: (id: string) => void }) {
   const { confirm, dialog } = useConfirm();
@@ -81,9 +82,11 @@ function LinkRow({ link, max, onDeleted }: { link: TrackedLink; max: number; onD
   );
 }
 
-/** Results → Links: every tracked short link with its channel, destination and clicks; copy or delete. */
+/** Results → Links: every tracked short link with its channel, destination and clicks; create, copy or delete. */
 export function LinksPanel({ campaign }: { campaign: Campaign }) {
   const links = useLinks(campaign.id);
+  const pages = usePages(campaign.id);
+  const [creating, setCreating] = useState(false);
   if (links.error && !links.data) return <ErrorCard what="Tracked links" error={links.error} onRetry={() => void links.reload()} />;
   if (!links.data) {
     return (
@@ -95,13 +98,21 @@ export function LinksPanel({ campaign }: { campaign: Campaign }) {
   const list = [...links.data].sort((a, b) => b.clicks - a.clicks || b.createdAt.localeCompare(a.createdAt));
   const max = Math.max(0, ...list.map((l) => l.clicks));
   const total = list.reduce((a, l) => a + l.clicks, 0);
+  const newLink = (
+    <Button variant="primary" size="sm" icon={Plus} onClick={() => setCreating(true)}>
+      New link
+    </Button>
+  );
   return (
     <div className="flex flex-col gap-3">
       {list.length ? (
         <>
-          <p className="text-sm text-ink-3">
-            {plural(list.length, 'link')} · {plural(total, 'click')} in total, most clicked first
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-ink-3">
+              {plural(list.length, 'link')} · {plural(total, 'click')} in total, most clicked first
+            </p>
+            {newLink}
+          </div>
           <Card className="overflow-hidden">
             <ul className="divide-y divide-line" aria-label="Tracked links">
               {list.map((l) => (
@@ -112,21 +123,19 @@ export function LinksPanel({ campaign }: { campaign: Campaign }) {
         </>
       ) : (
         <Card>
-          <EmptyState icon={Link2} title="No tracked links yet">
-            The agent makes a short link for every place it posts, so you can see which ones bring visitors.
+          <EmptyState icon={Link2} title="No tracked links yet" action={newLink}>
+            The agent makes a short link for every place it posts, so you can see which ones bring visitors. Make your own for a
+            post, newsletter or flyer.
           </EmptyState>
         </Card>
       )}
-      <p className="flex items-start gap-2 text-sm text-ink-3">
-        <MessageCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
-        <span>
-          Need a link for your own post or newsletter?{' '}
-          <Link to="/chat" className="font-medium text-accent hover:underline">
-            Ask the agent in Chat
-          </Link>{' '}
-          and it will create one.
-        </span>
-      </p>
+      <NewLinkSheet
+        open={creating}
+        onClose={() => setCreating(false)}
+        campaign={campaign}
+        pages={pages.data ?? []}
+        onCreated={(link) => links.mutate((prev) => [link, ...(prev ?? []).filter((x) => x.id !== link.id)])}
+      />
     </div>
   );
 }

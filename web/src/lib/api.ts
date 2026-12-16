@@ -38,11 +38,16 @@ import type {
   ConversionInput,
   LeadPatch,
   LearnBody,
+  LinkInput,
   LoginBody,
   MemoryInput,
+  NotifyTestResult,
+  PagePreview,
   RunDetail,
+  SettingsPatch,
   SetupBody,
   TaskInput,
+  UsageSummary,
 } from '../../../shared/api';
 
 /** A failed API call. `status` 0 with code "network" means the server could not be reached. */
@@ -60,7 +65,8 @@ export class ApiError extends Error {
 export type DeepPartial<T> = {
   [K in keyof T]?: T[K] extends readonly unknown[] ? T[K] : T[K] extends object ? DeepPartial<T[K]> : T[K];
 };
-export type SettingsPatch = DeepPartial<AppSettings>;
+/** PATCH /api/settings body (shared contract): `models.<role>: null` unpins a role. */
+export type { SettingsPatch };
 export type CampaignPatch = Partial<CampaignInput> & {
   status?: CampaignStatus;
   strategy?: string;
@@ -188,7 +194,11 @@ export function createApi(options: ApiOptions = {}) {
     settings: {
       get: (signal?: AbortSignal) => get<AppSettings>('/api/settings', undefined, signal),
       patch: (body: SettingsPatch) => patch<AppSettings>('/api/settings', body),
+      /** Sends a labelled test message to the saved notification webhook. */
+      notifyTest: () => post<NotifyTestResult>('/api/settings/notify-test'),
     },
+    /** AI calls, tokens and cost per provider, model and role over the last `days` days. */
+    usage: (q: { days?: number } = {}, signal?: AbortSignal) => get<UsageSummary>('/api/usage', q, signal),
     providers: {
       list: (signal?: AbortSignal) => get<ProviderStatus[]>('/api/providers', undefined, signal),
       setKey: (provider: ProviderId, apiKey: string) => put<ProviderStatus>(`/api/providers/${provider}/key`, { apiKey }),
@@ -276,9 +286,12 @@ export function createApi(options: ApiOptions = {}) {
       get: (pageId: string, signal?: AbortSignal) => get<LandingPageDetail>(`/api/pages/${id(pageId)}`, undefined, signal),
       update: (pageId: string, body: PagePatch) => patch<LandingPageDetail>(`/api/pages/${id(pageId)}`, body),
       remove: (pageId: string) => del(`/api/pages/${id(pageId)}`),
+      /** A ten-minute address that shows the page (drafts too) without counting a visit or creating leads. */
+      preview: (pageId: string) => post<PagePreview>(`/api/pages/${id(pageId)}/preview`),
     },
     links: {
       list: (q: { campaignId?: string } = {}, signal?: AbortSignal) => get<TrackedLink[]>('/api/links', q, signal),
+      create: (body: LinkInput) => post<TrackedLink>('/api/links', body),
       remove: (linkId: string) => del(`/api/links/${id(linkId)}`),
     },
     accounts: {

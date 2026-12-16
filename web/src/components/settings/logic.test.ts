@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { AccountEntry, ModelInfo, ProviderStatus, Run } from '../../../../shared/types';
+import type { UsageRow } from '../../../../shared/api';
+import type { AccountEntry, ModelInfo, ProviderStatus } from '../../../../shared/types';
 import {
   autoModel,
-  costByModel,
   decodeChoice,
   effectiveModel,
   encodeChoice,
@@ -14,10 +14,18 @@ import {
   parseLines,
   parseWholeNumber,
   sortAccounts,
+  usageByModel,
 } from './logic';
 
-function provider(id: ProviderStatus['id'], configured: boolean, defaults: ProviderStatus['defaults'] = {}): ProviderStatus {
-  return { id, label: id, configured, source: configured ? 'app' : null, keyHint: configured ? 'abcd' : null, lastError: null, defaults };
+/** The order the server reports today (server/llm/providers.ts ROLE_PREFERENCE), per provider. */
+const PREFERENCE: Record<ProviderStatus['id'], ProviderStatus['preference']> = {
+  anthropic: { agent: 0, fast: 0, research: 1 },
+  openai: { agent: 1, fast: 2, research: 2, image: 1 },
+  google: { agent: 2, fast: 1, research: 0, image: 0 },
+};
+
+function provider(id: ProviderStatus['id'], configured: boolean, defaults: ProviderStatus['defaults'] = {}, preference = PREFERENCE[id]): ProviderStatus {
+  return { id, label: id, configured, source: configured ? 'app' : null, keyHint: configured ? 'abcd' : null, lastError: null, defaults, preference };
 }
 
 const anthropic = provider('anthropic', true, { agent: 'claude-big', fast: 'claude-small', research: 'claude-big' });
@@ -35,6 +43,17 @@ describe('autoModel', () => {
     expect(autoModel('image', [anthropic, openaiOff])).toBeNull();
     expect(autoModel('agent', [openaiOff])).toBeNull();
     expect(autoModel('agent', [])).toBeNull();
+  });
+
+  it('follows the order the server reports, not the order of the list', () => {
+    const openai = provider('openai', true, { agent: 'gpt-x', image: 'gpt-image' });
+    expect(autoModel('agent', [google, openai])).toEqual({ provider: 'openai', model: 'gpt-x' });
+    expect(autoModel('image', [openai, google])).toEqual({ provider: 'google', model: 'gemini-image' });
+    const googleFirst = provider('google', true, google.defaults, { agent: 0 });
+    const anthropicSecond = provider('anthropic', true, anthropic.defaults, { agent: 1 });
+    expect(autoModel('agent', [anthropicSecond, googleFirst])).toEqual({ provider: 'google', model: 'gemini-pro' });
+    // A provider the server never uses automatically for a role is not offered as "automatic" either.
+    expect(autoModel('image', [provider('anthropic', true, { image: 'claude-image' })])).toBeNull();
   });
 });
 
@@ -139,39 +158,33 @@ describe('isRemoteBrowserUrl', () => {
   });
 });
 
-function run(provider: Run['provider'], model: string | null, costUsd: number): Run {
-  return {
-    id: Math.random().toString(36),
-    campaignId: null,
-    taskId: null,
-    kind: 'task',
-    status: 'completed',
-    title: 't',
-    provider,
-    model,
-    steps: 1,
-    inputTokens: 0,
-    outputTokens: 0,
-    costUsd,
-    summary: null,
-    error: null,
-    startedAt: '2026-01-01T00:00:00Z',
-    endedAt: null,
-  } as Run;
+function usage(provider: UsageRow['provider'], model: string, role: UsageRow['role'], calls: number, costUsd: number): UsageRow {
+  return { provider, model, role, calls, inputTokens: calls * 100, cachedTokens: 0, outputTokens: calls * 10, costUsd };
 }
 
-describe('costByModel', () => {
-  it('sums per model, most expensive first', () => {
-    const rows = costByModel([run('anthropic', 'a', 0.5), run('google', 'g', 2), run('anthropic', 'a', 1), run(null, null, 0)]);
-    expect(rows.map((r) => [r.model, r.costUsd, r.runs])).toEqual([
-      ['g', 2, 1],
-      ['a', 1.5, 2],
-      [null, 0, 1],
+describe('usageByModel', () => {
+  it('folds the roles of a model into one line, most expensive first', () => {
+    const rows = usageByModel([
+      usage('anthropic', 'claude-big', 'agent', 10, 1.5),
+      usage('google', 'gemini-image', 'image', 2, 2),
+      usage('anthropic', 'claude-big', 'research', 3, 2),
+      usage('anthropic', 'claude-small', 'fast', 40, 0.1),
+      usage('openai', 'gpt-x', '', 0, 0),
     ]);
+    expect(rows.map((r) => [r.provider, r.model, r.calls, r.costUsd, r.roles])).toEqual([
+      ['anthropic', 'claude-big', 13, 3.5, ['research', 'agent']],
+      ['google', 'gemini-image', 2, 2, ['image']],
+      ['anthropic', 'claude-small', 40, 0.1, ['fast']],
+    ]);
+    expect(rows[0]!.tokens).toBe(13 * 110);
   });
 
-  it('ignores non-finite costs', () => {
-    expect(costByModel([run('google', 'g', Number.NaN)])[0].costUsd).toBe(0);
+  it('keeps the same model of two providers apart and ignores non-finite costs', () => {
+    const rows = usageByModel([usage('openai', 'm', 'agent', 1, Number.NaN), usage('google', 'm', 'agent', 2, 0.2)]);
+    expect(rows.map((r) => [r.provider, r.costUsd])).toEqual([
+      ['google', 0.2],
+      ['openai', 0],
+    ]);
   });
 });
 

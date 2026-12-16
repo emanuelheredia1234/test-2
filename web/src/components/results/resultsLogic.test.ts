@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { LandingPage, Lead, TrackedLink } from '../../../../shared/types';
+import type { LandingPage, Lead, MetricsSummary, TrackedLink } from '../../../../shared/types';
 import {
   channelLabel,
   countByStatus,
@@ -18,6 +18,9 @@ import {
   upsertLead,
   utf8Bytes,
   webhookUrl,
+  channelSlug,
+  linkTarget,
+  revenueView,
 } from './resultsLogic';
 
 function lead(over: Partial<Lead> = {}): Lead {
@@ -189,5 +192,70 @@ describe('pages', () => {
     expect(shortUrl('https://www.example.com/p/sprout?x=1')).toBe('example.com/p/sprout?x=1');
     expect(shortUrl('https://example.com/')).toBe('example.com');
     expect(shortUrl('not a url')).toBe('not a url');
+  });
+});
+
+describe('revenueView', () => {
+  const totals = { views: 0, clicks: 0, leads: 0, conversions: 0, revenue: 0, costUsd: 0 };
+  const m = (rows: MetricsSummary['revenueByCurrency'], revenue = 0, previous = 0): Pick<MetricsSummary, 'totals' | 'previous' | 'revenueByCurrency'> => ({
+    totals: { ...totals, revenue, conversions: rows.reduce((a, r) => a + r.conversions, 0) },
+    previous: { ...totals, revenue: previous },
+    revenueByCurrency: rows,
+  });
+
+  it('uses the currency of the sales', () => {
+    expect(revenueView(m([{ currency: 'EUR', revenue: 120, conversions: 3, previousRevenue: 80 }], 120, 80))).toEqual({
+      currency: 'EUR', revenue: 120, previous: 80, sales: 3, others: [], mixed: false,
+    });
+  });
+
+  it('falls back to US dollars and the plain totals without sales', () => {
+    expect(revenueView(m([], 0, 0))).toMatchObject({ currency: 'USD', revenue: 0, others: [], mixed: false });
+    // A server without the breakdown (older build): the totals as they are.
+    expect(revenueView({ ...m([], 57, 19), revenueByCurrency: undefined as never })).toMatchObject({ currency: 'USD', revenue: 57, previous: 19 });
+  });
+
+  it('shows the main currency and lists the others when currencies are mixed', () => {
+    const v = revenueView(
+      m([
+        { currency: 'EUR', revenue: 400, conversions: 2, previousRevenue: 0 },
+        { currency: 'USD', revenue: 57, conversions: 3, previousRevenue: 38 },
+        { currency: 'GBP', revenue: 0, conversions: 1, previousRevenue: 0 },
+      ], 457, 38),
+    );
+    expect(v).toEqual({ currency: 'EUR', revenue: 400, previous: 0, sales: 2, others: [{ currency: 'USD', revenue: 57 }], mixed: true });
+  });
+
+  it('calls the series mixed when the previous period used another currency', () => {
+    const v = revenueView(m([
+      { currency: 'USD', revenue: 50, conversions: 1, previousRevenue: 0 },
+      { currency: 'EUR', revenue: 0, conversions: 0, previousRevenue: 30 },
+    ]));
+    expect(v).toMatchObject({ currency: 'USD', others: [], mixed: true });
+  });
+});
+
+describe('new tracked links', () => {
+  const pages = [
+    { id: 'pag_1', url: 'https://sell.example.com/p/offer', status: 'published' },
+    { id: 'pag_2', url: 'https://sell.example.com/p/draft', status: 'draft' },
+  ] as LandingPage[];
+
+  it('turns a channel into the stored slug', () => {
+    expect(channelSlug('  Facebook Group ')).toBe('facebook-group');
+    expect(channelSlug('Café newsletter!')).toBe('cafe-newsletter');
+    expect(channelSlug('---')).toBe('');
+    expect(channelSlug('x'.repeat(60))).toHaveLength(40);
+  });
+
+  it('leads to a landing page or a web address', () => {
+    expect(linkTarget({ kind: 'page', pageId: 'pag_2' }, pages)).toEqual({ url: 'https://sell.example.com/p/draft', error: null });
+    expect(linkTarget({ kind: 'page', pageId: 'gone' }, pages).error).toMatch(/Pick one of your landing pages/);
+    expect(linkTarget({ kind: 'url', url: ' shop.example.com/buy ' }, pages)).toEqual({ url: 'https://shop.example.com/buy', error: null });
+    expect(linkTarget({ kind: 'url', url: '' }, pages).error).toMatch(/Enter the address/);
+    for (const bad of ['not a url', 'ftp://files.example.com', 'javascript:alert(1)']) {
+      expect(linkTarget({ kind: 'url', url: bad }, pages).error, bad).toMatch(/Enter a web address/);
+    }
+    expect(linkTarget({ kind: 'url', url: `https://a.example/${'x'.repeat(2000)}` }, pages).error).toMatch(/too long/);
   });
 });

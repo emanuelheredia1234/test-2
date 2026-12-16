@@ -146,7 +146,8 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('self-improvement: chat, learning, reflecti
     const lesson = await h.waitFor(async () => (await h.api.get<Memory[]>(`/api/memories?campaignId=${campaign.id}&kind=lesson`)).find((m) => m.title === LESSON_TITLE), {
       message: 'the reflection lesson',
     });
-    expect(lesson).toMatchObject({ kind: 'lesson', campaignId: campaign.id, createdBy: 'agent', importance: 5, source: `own experience (run ${run.id})` });
+    // Asked for 5, kept at 4: like save_memory, the reflection may not use the owner's importance.
+    expect(lesson).toMatchObject({ kind: 'lesson', campaignId: campaign.id, createdBy: 'agent', importance: 4, source: `own experience (run ${run.id})` });
     expect((await h.api.get<Memory[]>(`/api/memories?campaignId=${campaign.id}&kind=lesson`)).find((m) => m.title === PLAIN_LESSON_TITLE)).toMatchObject({ importance: 3 });
     const skills = await h.api.get<Memory[]>('/api/memories?campaignId=global&kind=skill');
     expect(skills.find((m) => m.title === SKILL_TITLE)).toMatchObject({ kind: 'skill', campaignId: null, createdBy: 'agent', importance: 3, source: `own experience (run ${run.id})` });

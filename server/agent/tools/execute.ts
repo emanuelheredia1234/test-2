@@ -4,7 +4,8 @@ import type { ToolCall } from '../../llm/types';
 import { BudgetExceededError } from '../../util/errors';
 import { errorMessage, truncate } from '../../util/misc';
 import { redactArgs } from '../context';
-import { checkGuard, clickTarget } from '../guard';
+import { type OutboundView, consumeGrant, loadOutbound, recordOutbound } from '../grants';
+import { clickTarget, guardAction } from '../guard';
 import type { AgentTool, ToolContext, ToolOutcome } from '../types';
 import { validateArgs } from '../validate';
 import { SNAPSHOT_BOUND_TOOLS } from './browser';
@@ -138,7 +139,13 @@ export async function executeCalls(o: ExecuteOptions): Promise<StepExecution> {
     usedBrowser: false,
     fatal: null,
   };
-  let pageChanged = false;
+  /** Why the step's snapshot no longer matches the page: snapshot-bound actions after it are skipped. */
+  let pageChanged: string | null = null;
+  /** A browser action already ran in this step (the view may have scrolled or shifted since the snapshot). */
+  let actedOnPage = false;
+  /** The field this step last typed into: what a following `press` acts on. */
+  let focused: PageElement | null = null;
+  let outbound: OutboundView | null = null;
 
   const record = (tool: string, args: Record<string, unknown>, outcome: ToolOutcome, executed: boolean, logged?: Record<string, unknown>) => {
     out.actions.push({
@@ -182,17 +189,31 @@ export async function executeCalls(o: ExecuteOptions): Promise<StepExecution> {
     }
     const args = valid.value;
     if (tool.usesBrowser && pageChanged && SNAPSHOT_BOUND_TOOLS.has(tool.name)) {
-      refuse(tool.name, args, 'skipped: the page changed — look at the new snapshot.');
+      refuse(tool.name, args, `skipped: ${pageChanged} — look at the new snapshot.`);
+      continue;
+    }
+    // Coordinates are read off this step's screenshot: after another action the view may have scrolled or shifted,
+    // and the point could land on a different element than the one the guard checked.
+    if (tool.name === 'click' && typeof args.index !== 'number' && actedOnPage) {
+      refuse(tool.name, args, 'skipped: a click by coordinates must be the first page action of a step (the page may have moved since the screenshot) — repeat it in the next step.');
       continue;
     }
     const target = tool.name === 'click' || typeof args.index === 'number' ? clickTarget(snapshot, args) : null;
     // Text typed into a password field never reaches the log.
     const logged = tool.name === 'type' && target?.sensitive ? redactArgs({ ...args, text: '[redacted]' }) : undefined;
-    const blocked = checkGuard({ tool: tool.name, args, snapshot, autonomy: o.settings.autonomy, state: ctx.state, step: o.step });
-    if (blocked) {
-      record(tool.name, args, blocked, false, logged);
+    if (tool.usesBrowser && !outbound) outbound = await loadOutbound(ctx.deps, ctx.campaign.id).catch(() => null);
+    const verdict = guardAction({ tool: tool.name, args, snapshot, autonomy: o.settings.autonomy, state: ctx.state, step: o.step, outbound, focused });
+    if (verdict.refusal) {
+      record(tool.name, args, verdict.refusal, false, logged);
       continue;
     }
+    // The approval it uses and the outbound count: applied once the action has run (also when it timed out or threw,
+    // since it may still have happened), not when the tool reported that it did nothing.
+    const settle = async (wentThrough: boolean) => {
+      if (!wentThrough) return;
+      if (verdict.useGrant) await consumeGrant(ctx.deps, ctx.task?.id ?? null, ctx.state, verdict.useGrant);
+      if (verdict.publishOn) await recordOutbound(ctx.deps, ctx.campaign.id, verdict.publishOn, outbound ?? undefined);
+    };
 
     try {
       let before = '';
@@ -201,7 +222,7 @@ export async function executeCalls(o: ExecuteOptions): Promise<StepExecution> {
         await ctx.deps.browser.waitForAgentTurn(ctx.signal);
         if (ownerHeld) {
           // The owner may have changed the page while this step waited: its snapshot (and element numbers) are stale.
-          pageChanged = true;
+          pageChanged = 'the owner used the browser while this step waited';
           if (SNAPSHOT_BOUND_TOOLS.has(tool.name)) {
             refuse(tool.name, args, 'skipped: the owner used the browser while this step waited — look at the new snapshot.');
             continue;
@@ -214,7 +235,16 @@ export async function executeCalls(o: ExecuteOptions): Promise<StepExecution> {
         const y = target?.y ?? (typeof args.y === 'number' ? args.y : undefined);
         ctx.deps.bus.ephemeral('action', { tool: tool.name, label: truncate(note, 120), x, y }, { campaignId: ctx.campaign.id, runId: ctx.run.id });
       }
-      let outcome = await runWithTimeout(tool, args, ctx, toolTimeoutMs(tool.name));
+      // Tools see the step's snapshot only while it still describes the page exactly (no page action ran before them).
+      const current = pageChanged || actedOnPage ? null : snapshot;
+      if (tool.usesBrowser) actedOnPage = true;
+      let outcome = await runWithTimeout(tool, args, { ...ctx, snapshot: current }, toolTimeoutMs(tool.name)).catch(async (err: unknown) => {
+        await settle(true).catch(() => undefined);
+        throw err;
+      });
+      // A failed write here must not turn an action that ran into a reported failure (the run state is updated first).
+      await settle(outcome.ok).catch(() => undefined);
+      if (tool.name === 'type') focused = target ?? (typeof args.index === 'number' ? null : focused);
       const failedBefore = out.actions.find((a) => a.executed && !a.ok);
       if (outcome.finish?.status === 'done' && failedBefore) {
         outcome = {
@@ -223,7 +253,8 @@ export async function executeCalls(o: ExecuteOptions): Promise<StepExecution> {
         };
       }
       record(tool.name, args, outcome, true, logged);
-      if (tool.usesBrowser && (tool.name === 'fill_credentials' || pageKey(ctx.deps.browser.status()) !== before)) pageChanged = true;
+      if (tool.usesBrowser && pageKey(ctx.deps.browser.status()) !== before) pageChanged = 'the page changed';
+      else if (outcome.renumbered) pageChanged = `${tool.name} refreshed the element numbers`;
       if (outcome.finish) out.finish = outcome.finish;
     } catch (err) {
       if (ctx.signal.aborted || err instanceof BudgetExceededError) {

@@ -148,6 +148,80 @@ describe('HTTP API', () => {
   });
 });
 
+describe('routes that mirror the real server', () => {
+  const json = async (res, status = 200) => {
+    const body = await res.json();
+    expect(res.status, JSON.stringify(body)).toBe(status);
+    return body;
+  };
+  const events = () => mock.state.events;
+
+  it('records a sale from the conversion webhook with the campaign key, as /hook/conversion does', async () => {
+    const hook = (key, body, type = 'application/json') =>
+      call(`/hook/conversion/cmp_sprout0001?key=${key}`, { method: 'POST', headers: { 'Content-Type': type }, body: type === 'application/json' ? JSON.stringify(body) : body });
+    expect((await json(await hook('wrong', { amount: 5 }), 403)).code).toBe('forbidden');
+    expect((await json(await call('/hook/conversion/cmp_nope?key=x', { method: 'POST' }), 404)).code).toBe('not_found');
+    expect((await json(await hook('whk_demo_7f3a9c', { amount: 5, currency: 'euros' }), 400)).code).toBe('invalid');
+    const before = mock.state.conversions.length;
+    expect(await json(await hook('whk_demo_7f3a9c', { amount: 49, currency: 'eur', email: 'NOPE@example.com' }))).toEqual({ ok: true });
+    expect(await json(await hook('whk_demo_7f3a9c', 'amount=&currency=&note=Zapier', 'application/x-www-form-urlencoded'))).toEqual({ ok: true });
+    const [a, b] = mock.state.conversions.slice(before);
+    expect(a).toMatchObject({ amount: 49, currency: 'EUR', source: 'webhook', leadId: null, note: 'Buyer nope@example.com (no matching lead)' });
+    expect(b).toMatchObject({ amount: null, currency: 'USD', note: 'Zapier' });
+    expect(events().filter((e) => e.type === 'conversion').length).toBeGreaterThanOrEqual(2);
+    const metrics = await json(await call('/api/metrics?campaignId=cmp_sprout0001&days=7'));
+    expect(metrics.revenueByCurrency[0]).toMatchObject({ currency: 'USD' });
+    expect(metrics.revenueByCurrency.find((r) => r.currency === 'EUR')).toEqual({ currency: 'EUR', revenue: 49, conversions: 1, previousRevenue: 0 });
+  });
+
+  it('announces a deleted task with task.updated { deleted: true }, as DELETE /api/tasks/:id does', async () => {
+    const task = mock.state.tasks[0];
+    expect(await json(await call(`/api/tasks/${task.id}`, { method: 'DELETE', headers: CSRF }))).toEqual({ ok: true });
+    const ev = events().at(-1);
+    expect(ev).toMatchObject({ type: 'task.updated', title: `You deleted the task: ${task.title}`, data: { task: { id: task.id }, deleted: true } });
+  });
+
+  it('creates tracked links with the server rules and previews pages without counting them', async () => {
+    const link = await json(await post('/api/links', { campaignId: 'cmp_sprout0001', targetUrl: 'shop.example.com/x', channel: 'Facebook Group' }));
+    expect(link).toMatchObject({ targetUrl: 'https://shop.example.com/x', channel: 'facebook-group', clicks: 0 });
+    expect((await json(await post('/api/links', { campaignId: 'cmp_sprout0001', targetUrl: 'http://10.1.2.3/' }), 400)).code).toBe('invalid');
+    expect((await json(await post('/api/links', { campaignId: 'cmp_sprout0001', targetUrl: `${mock.url}/p/missing` }), 400)).error).toMatch(/no landing page/);
+
+    const draft = mock.state.pages.find((pg) => pg.status === 'draft');
+    expect((await call(`/p/${draft.slug}`)).status).toBe(404);
+    const preview = await json(await post(`/api/pages/${draft.id}/preview`));
+    const path = new URL(preview.url).pathname + new URL(preview.url).search;
+    const res = await call(path);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    expect(await res.text()).toContain(`action="/p/${draft.slug}/lead?preview=`);
+    expect(draft.views).toBe(0);
+    const leads = mock.state.leads.length;
+    const lead = await call(`/p/${draft.slug}/lead${new URL(preview.url).search}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'email=me%40example.com', redirect: 'manual',
+    });
+    expect(lead.status).toBe(303);
+    expect(lead.headers.get('location')).toMatch(/\?preview=.+&thanks=1$/);
+    expect(mock.state.leads.length).toBe(leads);
+    // Another page's token opens nothing.
+    const live = mock.state.pages.find((pg) => pg.status === 'published');
+    const other = await json(await post(`/api/pages/${live.id}/preview`));
+    expect((await call(`/p/${draft.slug}${new URL(other.url).search}`)).status).toBe(404);
+  });
+
+  it('serves usage per model, the webhook test, and the provider preference', async () => {
+    const usage = await json(await call('/api/usage?days=30'));
+    expect(usage.rows[0]).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet', role: 'agent' });
+    expect(usage.totals.calls).toBe(usage.rows.reduce((a, r) => a + r.calls, 0));
+    expect((await json(await post('/api/settings/notify-test'), 400)).error).toMatch(/Save a notification webhook/);
+    await call('/api/settings', { method: 'PATCH', headers: CSRF, body: JSON.stringify({ notifyWebhookUrl: 'https://hooks.example.com/x' }) });
+    expect(await json(await post('/api/settings/notify-test'))).toMatchObject({ ok: true, status: 200 });
+    const providers = await json(await call('/api/providers'));
+    expect(providers.find((pr) => pr.id === 'google').preference).toEqual({ agent: 2, fast: 1, research: 0, image: 0 });
+    expect(providers.find((pr) => pr.id === 'anthropic').preference.image).toBeUndefined();
+  });
+});
+
 describe('SSE stream', () => {
   it('streams persisted events with ids and replays after Last-Event-ID', async () => {
     const ac = new AbortController();

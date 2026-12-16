@@ -5,7 +5,8 @@
 //   node web/dev/mock-server.mjs [--port 0] [--scenario ready|fresh|login] [--web dist/web] [--tick 4000] [--latency 0]
 //
 // Test hooks (no auth/CSRF): POST /__mock/reset {scenario}, POST /__mock/emit {event}, POST /__mock/drop {target},
-// POST /__mock/tick {n}, POST /__mock/patch {...}, GET|DELETE /__mock/input, GET /__mock/browser.
+// POST /__mock/tick {n}, POST /__mock/patch {...; wsDown: true refuses live-view sockets}, GET|DELETE /__mock/input,
+// GET /__mock/browser.
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import http from 'node:http';
@@ -121,7 +122,7 @@ export async function startMockServer(options = {}) {
       if (body.target !== 'ws') for (const c of sseClients) c.destroy();
       if (body.target !== 'sse') hub.dropAll();
     } else if (route === 'POST /__mock/patch') {
-      for (const k of ['warnings', 'storage', 'spentToday', 'enabled', 'control']) if (k in body) s[k] = body[k];
+      for (const k of ['warnings', 'storage', 'spentToday', 'enabled', 'control', 'wsDown']) if (k in body) s[k] = body[k];
       if ('browserRunning' in body) s.browser.running = !!body.browserRunning;
       if ('browserError' in body) s.browser.lastError = body.browserError;
       s.browser.touch(true);

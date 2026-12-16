@@ -66,8 +66,9 @@ export async function upsertMemory(
 }
 
 /** The agent's own memories rank at most this high; 5 is left to the owner and the seeded playbook. */
-const AGENT_MAX_IMPORTANCE = 4;
-const agentImportance = (n: number | undefined) => (n === undefined ? undefined : Math.max(1, Math.min(AGENT_MAX_IMPORTANCE, Math.round(n))));
+/** The highest importance the agent may give a memory it writes itself (save_memory, reflection); 5 is the owner's. */
+export const AGENT_MAX_IMPORTANCE = 4;
+export const agentImportance = (n: number | undefined) => (n === undefined ? undefined : Math.max(1, Math.min(AGENT_MAX_IMPORTANCE, Math.round(n))));
 
 function visible(m: Memory, ctx: ToolContext): boolean {
   return m.campaignId === null || m.campaignId === ctx.campaign.id;

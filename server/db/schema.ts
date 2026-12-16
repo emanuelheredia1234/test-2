@@ -280,4 +280,11 @@ CREATE TABLE usage (
 CREATE INDEX usage_ts ON usage (ts);
 `,
   },
+  {
+    id: '002_help_action',
+    sql: `
+-- What an approval or spend request allows (HelpAction), so a grant is for one kind of action on one site.
+ALTER TABLE help_requests ADD COLUMN action jsonb;
+`,
+  },
 ];

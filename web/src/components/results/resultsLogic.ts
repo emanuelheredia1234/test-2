@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { Campaign, LandingPage, Lead, LeadStatus, MetricsSummary, TrackedLink } from '../../../../shared/types';
 import type { Tone } from '../../lib/tone';
+import { normalizeWebUrl } from '../../lib/url';
 
 export const LEAD_STATUSES: readonly LeadStatus[] = ['new', 'contacted', 'qualified', 'won', 'lost'];
 
@@ -52,6 +53,31 @@ export const METRICS: Record<MetricKey, MetricDef> = {
   revenue: { key: 'revenue', label: 'Revenue', perDay: 'Revenue per day', money: true, upIsGood: true },
   costUsd: { key: 'costUsd', label: 'AI spend', perDay: 'AI spend per day', money: true, upIsGood: false },
 };
+
+export interface RevenueView {
+  /** The currency the tile shows: the one with the most revenue in the period (USD when there are no sales). */
+  currency: string;
+  revenue: number;
+  /** Same currency, preceding period. */
+  previous: number;
+  /** Sales with an amount in that currency, for "per sale". */
+  sales: number;
+  /** Revenue in the other currencies of the period, largest first. */
+  others: { currency: string; revenue: number }[];
+  /** Sales in more than one currency: totals and the chart add amounts of different currencies. */
+  mixed: boolean;
+}
+
+/** How to show revenue when sales may come in several currencies (MetricsSummary.revenueByCurrency). */
+export function revenueView(m: Pick<MetricsSummary, 'totals' | 'previous' | 'revenueByCurrency'>): RevenueView {
+  const rows = (m.revenueByCurrency ?? []).filter((r) => r.conversions > 0 || r.revenue > 0 || r.previousRevenue > 0);
+  const current = rows.filter((r) => r.conversions > 0 || r.revenue > 0);
+  const main = current[0] ?? rows[0];
+  if (!main) return { currency: 'USD', revenue: m.totals.revenue, previous: m.previous.revenue, sales: m.totals.conversions, others: [], mixed: false };
+  const others = current.filter((r) => r !== main && r.revenue > 0).map((r) => ({ currency: r.currency, revenue: r.revenue }));
+  const moneyIn = new Set([...rows.filter((r) => r.revenue > 0 || r.previousRevenue > 0).map((r) => r.currency), main.currency]);
+  return { currency: main.currency, revenue: main.revenue, previous: main.previousRevenue, sales: main.conversions, others, mixed: moneyIn.size > 1 };
+}
 
 export const FUNNEL_KEYS = ['views', 'clicks', 'leads', 'conversions'] as const satisfies readonly MetricKey[];
 
@@ -235,4 +261,36 @@ export function shortUrl(url: string): string {
   } catch {
     return url;
   }
+}
+
+// ───────────────────────────── tracked links
+
+/** Channels offered in the "New link" form; the owner may type any other. */
+export const LINK_CHANNELS = ['facebook', 'instagram', 'linkedin', 'x', 'reddit', 'youtube', 'tiktok', 'email', 'newsletter', 'whatsapp', 'print'] as const;
+
+/** Lower-case words joined by "-", as the server stores channels ("Facebook group" → "facebook-group"). */
+export function channelSlug(input: string): string {
+  return input
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 40)
+    .replace(/[-.]+$/g, '');
+}
+
+export type LinkDestination = { kind: 'page'; pageId: string } | { kind: 'url'; url: string };
+
+/** Where a new tracked link should lead, or why it cannot: one of the owner's pages or a web address. */
+export function linkTarget(dest: LinkDestination, pages: readonly LandingPage[]): { url: string | null; error: string | null } {
+  if (dest.kind === 'page') {
+    const page = pages.find((p) => p.id === dest.pageId);
+    return page ? { url: page.url, error: null } : { url: null, error: 'Pick one of your landing pages.' };
+  }
+  const raw = dest.url.trim();
+  if (!raw) return { url: null, error: 'Enter the address the link should open.' };
+  if (raw.length > 2000) return { url: null, error: 'That address is too long (at most 2,000 characters).' };
+  const url = normalizeWebUrl(raw);
+  return url ? { url, error: null } : { url: null, error: 'Enter a web address such as https://example.com/offer.' };
 }

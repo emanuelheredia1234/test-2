@@ -87,6 +87,10 @@ export function createLiveHub(getState, { frameMs = 150, idleFrameMs = 2500, sta
       });
     },
     handleUpgrade(req, socket, head) {
+      if (getState().wsDown) {
+        socket.destroy();
+        return;
+      }
       if (!getState().auth.authenticated) {
         socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         return;

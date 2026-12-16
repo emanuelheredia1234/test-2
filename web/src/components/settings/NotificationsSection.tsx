@@ -1,7 +1,10 @@
-import { BellOff, BellRing } from 'lucide-react';
+import { BellOff, BellRing, CircleAlert, CircleCheck, Send } from 'lucide-react';
+import { useState } from 'react';
 import type { AppSettings } from '../../../../shared/types';
+import { api, errorMessage } from '../../lib/api';
 import { hostOf } from '../../lib/format';
 import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { Field, TextInput } from '../ui/Field';
 import { FormCard, SectionHeading } from './FormCard';
@@ -76,6 +79,7 @@ export function NotificationsSection({ settings }: { settings: AppSettings }) {
             />
           )}
         </Field>
+        <WebhookTest saved={current} dirty={form.dirty} />
       </FormCard>
       <Card className="p-4 sm:p-5">
         <SectionHeading title="When it sends one" description="Each message is JSON with a type, a title, details and a link back to this dashboard. It also carries a text field, so Slack and Discord show it as a message." />
@@ -84,10 +88,52 @@ export function NotificationsSection({ settings }: { settings: AppSettings }) {
             <li key={s}>{s}</li>
           ))}
         </ul>
-        <p className="mt-3 text-sm text-ink-3">
-          There is no test button yet: to check the address, save it and watch for the next request for help or new lead.
-        </p>
       </Card>
+    </div>
+  );
+}
+
+/** "Send a test": posts a labelled test message to the saved address and says what the webhook answered. */
+function WebhookTest({ saved, dirty }: { saved: string | null; dirty: boolean }) {
+  const [state, setState] = useState<{ busy: boolean; result: { ok: boolean; text: string } | null }>({ busy: false, result: null });
+  const blocked = dirty
+    ? 'Save your change first: the test goes to the saved address.'
+    : !saved
+      ? 'Save an address first, then send a test.'
+      : null;
+  const run = async () => {
+    setState({ busy: true, result: null });
+    try {
+      const out = await api.settings.notifyTest();
+      setState({ busy: false, result: { ok: out.ok, text: out.message } });
+    } catch (err) {
+      setState({ busy: false, result: { ok: false, text: errorMessage(err) } });
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2 border-t border-line pt-3 sm:flex-row sm:items-start sm:gap-3">
+      <Button
+        size="sm"
+        variant="secondary"
+        icon={Send}
+        loading={state.busy}
+        disabled={Boolean(blocked)}
+        aria-describedby="webhook-test-status"
+        onClick={() => void run()}
+        className="self-start"
+      >
+        Send a test
+      </Button>
+      <p id="webhook-test-status" aria-live="polite" className="min-w-0 flex-1 text-sm sm:pt-1.5">
+        {state.result ? (
+          <span className={state.result.ok ? 'inline-flex items-start gap-1.5 text-good' : 'inline-flex items-start gap-1.5 text-bad'}>
+            {state.result.ok ? <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden /> : <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />}
+            <span className="min-w-0 break-words">{state.result.text}</span>
+          </span>
+        ) : (
+          <span className="text-ink-3">{blocked ?? 'Sends a message marked as a test, so you can check that it arrives.'}</span>
+        )}
+      </p>
     </div>
   );
 }

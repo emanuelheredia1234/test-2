@@ -32,23 +32,54 @@ function siteOf(input: string): string {
 
 const bareHost = (host: string) => host.trim().toLowerCase().replace(/^www\./, '');
 
+/** "localhost:3000" → "http://localhost:3000/"; undefined when the input names no explicit port. */
+function originWithPort(input: string): string | undefined {
+  const raw = input.trim().toLowerCase();
+  const local = /^(localhost|127\.|\[::1\])/.test(raw);
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(raw) ? raw : `${local ? 'http' : 'https'}://${raw}`);
+    return u.port ? `${u.protocol}//${u.host}/` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A login_url the agent gives: a page of the account's own site (or a subdomain of it). */
 function loginHostFor(site: string, loginUrl: string): string | null {
   const host = hostOf(/^[a-z][a-z0-9+.-]*:\/\//i.test(loginUrl) ? loginUrl : `https://${loginUrl}`);
   return host && hostMatches(host, site) ? host : null;
 }
 
+/** The explicit, non-default port of a URL ('' when there is none). */
+function portOf(url: string): string {
+  try {
+    return new URL(url).port;
+  } catch {
+    return '';
+  }
+}
+
 /**
  * The exact hosts credentials of `a` may be typed on: the site itself, plus the host of its sign-in page when the
  * owner set it or it lies on the site. No other subdomain: on platforms with user subdomains (medium.com,
- * substack.com, sites.google.com) those belong to strangers.
+ * substack.com, sites.google.com) those belong to strangers. When the sign-in page has a non-default port
+ * ("http://localhost:8080/login"), the account belongs to that origin only and the entries are "host:port".
  */
 export function credentialHosts(a: Pick<AccountEntry, 'site' | 'loginUrl' | 'createdBy'>): string[] {
   const site = bareHost(a.site);
   const hosts = [site];
   const login = a.loginUrl ? hostOf(a.loginUrl) : '';
   if (login && login !== site && (a.createdBy === 'owner' || hostMatches(login, site))) hosts.push(login);
-  return hosts;
+  const port = a.loginUrl ? portOf(a.loginUrl) : '';
+  return port ? hosts.map((h) => `${h}:${port}`) : hosts;
+}
+
+/** The entry of `hosts` the page `url` is on ("host:port" entries need that port), or null. */
+function pageEntry(url: string, hosts: string[]): string | null {
+  const host = hostOf(url);
+  if (!host) return null;
+  const withPort = `${host}:${portOf(url)}`;
+  return hosts.find((h) => (h.includes(':') ? h === withPort : h === host)) ?? null;
 }
 
 function describeAccount(a: AccountEntry): string {
@@ -106,7 +137,9 @@ const saveAccount = defineTool<{
     const existing = (await repos.accounts.list({ site })).find(
       (a) => a.site === site && a.username.toLowerCase() === username.toLowerCase() && (a.campaignId === null || a.campaignId === ctx.campaign.id),
     );
-    const loginUrl = args.login_url?.trim() || undefined;
+    // A site given with a port ("localhost:3000") is that origin only: its address becomes the sign-in page, which
+    // binds the credentials to the port (credentialHosts).
+    const loginUrl = args.login_url?.trim() || originWithPort(args.site);
     if (loginUrl && !loginHostFor(site, loginUrl)) return fail(`login_url must be a page of ${site} (or one of its subdomains); the account was not saved.`);
     if (loginUrl && existing?.createdBy === 'owner' && loginUrl !== existing.loginUrl) {
       return fail(`The ${site} account was set up by the owner: its sign-in page can only be changed by the owner in the vault. Nothing was saved.`);
@@ -190,15 +223,20 @@ const fillCredentials = defineTool<{ account_id: string; username_index?: number
     const account = await repos.accounts.get(args.account_id);
     if (!account || (account.campaignId !== null && account.campaignId !== ctx.campaign.id)) return fail(`No account ${args.account_id}. Call list_accounts.`);
     const secret = await repos.accounts.getSecret(account.id);
-    const host = hostOf(browser.status().url ?? '');
+    const pageUrl = browser.status().url ?? '';
     const hosts = credentialHosts(account);
-    if (!host || !hosts.includes(host)) {
+    if (!pageEntry(pageUrl, hosts)) {
+      const port = portOf(pageUrl);
+      const shown = hostOf(pageUrl) ? `${hostOf(pageUrl)}${port ? `:${port}` : ''}` : '';
       return fail(
-        `The current page (${host || 'no page'}) does not belong to ${account.site}. Credentials are only typed on ${hosts.join(' or ')}: open ${account.loginUrl ?? `the sign-in page of ${account.site}`} first. If this site signs in on another address, ask the owner to set it as the account's sign-in page in the vault.`,
+        `The current page (${shown || 'no page'}) does not belong to ${account.site}. Credentials are only typed on ${hosts.join(' or ')}: open ${account.loginUrl ?? `the sign-in page of ${account.site}`} first. If this site signs in on another address, ask the owner to set it as the account's sign-in page in the vault.`,
       );
     }
 
-    const snap = await browser.observe({ screenshot: false });
+    // The step's snapshot is the browser's latest observation, so its element numbers are the ones to type into;
+    // observing again would renumber them under the rest of the step.
+    const fresh = !(ctx.snapshot && ctx.snapshot.url === browser.status().url);
+    const snap = fresh ? await browser.observe({ screenshot: false }) : ctx.snapshot!;
     const byIndex = new Map(snap.elements.map((e) => [e.index, e]));
     const found = findLoginFields(snap.elements);
     const userIdx = args.username_index ?? (args.password_index === undefined ? found.username : undefined);
@@ -237,6 +275,7 @@ const fillCredentials = defineTool<{ account_id: string; username_index?: number
         : ' Check the new snapshot: if the site asks for a code, a confirmation or shows a CAPTCHA, use ask_owner.';
     return ok(`Account ${account.site} (${account.username}): ${done.join(', ')}.${next}`, {
       redactedArgs: { account_id: args.account_id, username_index: userIdx, password_index: passIdx, submit },
+      ...(fresh ? { renumbered: true } : {}),
     });
   },
 });

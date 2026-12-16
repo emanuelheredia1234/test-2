@@ -1,23 +1,5 @@
-import type {
-  AccountEntry,
-  ModelChoice,
-  ModelInfo,
-  ModelRole,
-  ProviderId,
-  ProviderStatus,
-  Run,
-} from '../../../../shared/types';
-
-/**
- * Which providers serve a role when the owner has not pinned a model, best first. Mirrors the server's
- * ROLE_PREFERENCE (server/llm/providers.ts), which is not part of the shared contract.
- */
-export const ROLE_PREFERENCE: Record<ModelRole, readonly ProviderId[]> = {
-  agent: ['anthropic', 'openai', 'google'],
-  fast: ['anthropic', 'google', 'openai'],
-  research: ['google', 'anthropic', 'openai'],
-  image: ['google', 'openai'],
-};
+import type { UsageRow } from '../../../../shared/api';
+import type { AccountEntry, ModelChoice, ModelInfo, ModelRole, ProviderId, ProviderStatus } from '../../../../shared/types';
 
 export const ROLE_TEXT: Record<ModelRole, { label: string; body: string }> = {
   agent: { label: 'Agent', body: 'Drives the browser and does the work. Use your strongest model here.' },
@@ -26,14 +8,19 @@ export const ROLE_TEXT: Record<ModelRole, { label: string; body: string }> = {
   image: { label: 'Images', body: 'Pictures for posts and landing pages.' },
 };
 
-/** The model the server would use for `role` without a pin: the first configured provider in preference order. */
+/**
+ * The model the server would use for `role` without a pin: of the configured providers with a default for the role,
+ * the one the server ranks first (ProviderStatus.preference, from GET /api/providers).
+ */
 export function autoModel(role: ModelRole, providers: readonly ProviderStatus[]): ModelChoice | null {
-  for (const id of ROLE_PREFERENCE[role]) {
-    const p = providers.find((x) => x.id === id);
-    const model = p?.configured ? p.defaults[role] : undefined;
-    if (p && model) return { provider: p.id, model };
+  let best: { provider: ProviderId; model: string; rank: number } | null = null;
+  for (const p of providers) {
+    const rank = p.preference?.[role];
+    const model = p.defaults[role];
+    if (!p.configured || rank === undefined || !model) continue;
+    if (!best || rank < best.rank) best = { provider: p.id, model, rank };
   }
-  return null;
+  return best ? { provider: best.provider, model: best.model } : null;
 }
 
 /**
@@ -121,24 +108,33 @@ export function isRemoteBrowserUrl(input: string): boolean {
   }
 }
 
-export interface ModelCost {
-  provider: ProviderId | null;
-  model: string | null;
+export interface ModelUsage {
+  provider: ProviderId;
+  model: string;
+  /** Jobs the model was used for, biggest spend first ('' = calls recorded without a role). */
+  roles: (ModelRole | '')[];
+  calls: number;
+  tokens: number;
   costUsd: number;
-  runs: number;
 }
 
-/** Spend per model across runs, most expensive first. Runs without a model are grouped as unknown. */
-export function costByModel(runs: readonly Run[]): ModelCost[] {
-  const map = new Map<string, ModelCost>();
-  for (const r of runs) {
-    const key = `${r.provider ?? ''}:${r.model ?? ''}`;
-    const row = map.get(key) ?? { provider: r.provider, model: r.model, costUsd: 0, runs: 0 };
-    row.costUsd += Number.isFinite(r.costUsd) ? r.costUsd : 0;
-    row.runs += 1;
+/** GET /api/usage rows (one per provider, model and role) folded into one line per model, most expensive first. */
+export function usageByModel(rows: readonly UsageRow[]): ModelUsage[] {
+  const map = new Map<string, ModelUsage & { roleCost: Map<ModelRole | '', number> }>();
+  for (const r of rows) {
+    const key = `${r.provider}:${r.model}`;
+    const cost = Number.isFinite(r.costUsd) ? r.costUsd : 0;
+    const row = map.get(key) ?? { provider: r.provider, model: r.model, roles: [], calls: 0, tokens: 0, costUsd: 0, roleCost: new Map() };
+    row.calls += r.calls;
+    row.tokens += r.inputTokens + r.outputTokens;
+    row.costUsd += cost;
+    row.roleCost.set(r.role, (row.roleCost.get(r.role) ?? 0) + cost);
     map.set(key, row);
   }
-  return [...map.values()].filter((r) => r.costUsd > 0 || r.runs > 0).sort((a, b) => b.costUsd - a.costUsd || b.runs - a.runs);
+  return [...map.values()]
+    .map(({ roleCost, ...row }) => ({ ...row, roles: [...roleCost.entries()].sort((a, b) => b[1] - a[1]).map(([role]) => role) }))
+    .filter((r) => r.calls > 0 || r.costUsd > 0)
+    .sort((a, b) => b.costUsd - a.costUsd || b.calls - a.calls);
 }
 
 export const ACCOUNT_STATUS_TEXT: Record<AccountEntry['status'], string> = {

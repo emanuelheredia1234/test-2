@@ -1,7 +1,7 @@
 import type { SettingsStore } from '../settings';
 import { createLogger } from './log';
 import { errorMessage } from './misc';
-import { safeFetch, UnsafeUrlError } from './net';
+import { safeFetch, UnsafeUrlError, type UrlPolicy } from './net';
 
 const log = createLogger('notify');
 
@@ -54,7 +54,11 @@ const sentence = (text: string): string => {
  * POST one notification to `url` through the outbound-request guard (safeFetch: public addresses only, checked on
  * every redirect) and report the outcome. Never throws; gives up after `timeoutMs`.
  */
-export async function deliverNotification(url: string, n: OwnerNotification, opts: { timeoutMs?: number } = {}): Promise<DeliveryResult> {
+export async function deliverNotification(
+  url: string,
+  n: OwnerNotification,
+  opts: { timeoutMs?: number; /** Tests only: name resolution and allowed hosts of the guard. */ policy?: UrlPolicy } = {},
+): Promise<DeliveryResult> {
   const timeoutMs = opts.timeoutMs ?? 8000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -64,6 +68,7 @@ export async function deliverNotification(url: string, n: OwnerNotification, opt
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(webhookBody(n)),
       signal: controller.signal,
+      policy: opts.policy,
     });
     await res.body?.cancel().catch(() => undefined);
     const code = `HTTP ${res.status}${res.statusText ? ` ${withoutAddresses(res.statusText).slice(0, 60)}` : ''}`;
@@ -78,7 +83,8 @@ export async function deliverNotification(url: string, n: OwnerNotification, opt
     };
   } catch (err) {
     if (controller.signal.aborted) {
-      return { ok: false, status: null, message: `The webhook did not answer within ${Math.round(timeoutMs / 1000)} seconds.` };
+      const secs = Math.max(1, Math.round(timeoutMs / 1000));
+      return { ok: false, status: null, message: `The webhook did not answer within ${secs} ${secs === 1 ? 'second' : 'seconds'}.` };
     }
     if (err instanceof UnsafeUrlError) {
       return { ok: false, status: null, message: `Not sent: ${sentence(withoutAddresses(err.message))} Use a public https address.` };

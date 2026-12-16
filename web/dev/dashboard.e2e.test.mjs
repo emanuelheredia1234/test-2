@@ -203,6 +203,37 @@ describe('Live view on a desktop', () => {
     });
   });
 
+  it('disables the controls while the live connection is down and says why', async () => {
+    await open(DESKTOP);
+    await page.goto('/live');
+    await waitForFrame();
+    const take = page.getByRole('button', { name: 'Take control', exact: true });
+    await until(async () => !(await take.isDisabled()));
+    await mockPost('/__mock/patch', { wsDown: true });
+    await mockPost('/__mock/drop', { target: 'ws' });
+    await page.getByText('Reconnecting to the browser. Taking control, typing and navigation come back with the connection.').waitFor();
+    expect(await take.isDisabled()).toBe(true);
+    expect(await take.getAttribute('aria-describedby')).toBe('live-offline');
+    expect(await page.getByRole('button', { name: /Take control and open/ }).isDisabled()).toBe(true);
+    await take.click({ force: true, trial: false }).catch(() => undefined);
+    expect((await remote()).control).toBe('agent');
+
+    await mockPost('/__mock/patch', { wsDown: false });
+    await page.getByRole('button', { name: 'Retry now' }).first().click();
+    await until(async () => !(await take.isDisabled()));
+    expect(await page.getByText(/Reconnecting to the browser\. Taking control/).count()).toBe(0);
+    await takeControl();
+    expect(await page.getByRole('button', { name: 'Back', exact: true }).isDisabled()).toBe(false);
+    // Driving when the connection drops: navigation is off, handing back (plain HTTP) still works.
+    await mockPost('/__mock/patch', { wsDown: true });
+    await mockPost('/__mock/drop', { target: 'ws' });
+    await until(async () => await page.getByRole('button', { name: 'Back', exact: true }).isDisabled());
+    expect(await page.getByRole('textbox', { name: 'Address' }).getAttribute('readonly')).not.toBeNull();
+    await page.getByRole('button', { name: 'Hand back to the agent' }).click();
+    await until(async () => (await remote()).control === 'agent');
+    await mockPost('/__mock/patch', { wsDown: false });
+  });
+
   it('finishes a sign-in help request with "Done — continue"', async () => {
     await open(DESKTOP);
     await page.goto('/live');
@@ -335,6 +366,35 @@ describe('Chat', () => {
 });
 
 describe('Home', () => {
+  it('reads naturally in every phase: the headline never repeats the phase label', async () => {
+    await open(DESKTOP);
+    await page.goto('/');
+    const hero = page.locator('section[aria-labelledby="hero-phase"]');
+    await hero.waitFor();
+    const read = async () => {
+      const label = (await hero.locator('#hero-phase').innerText()).split('·')[0].trim();
+      const headline = await hero.locator('p').nth(1).innerText();
+      return { label, headline };
+    };
+    const check = async (expectedLabel, patch) => {
+      if (patch) await mockPost('/__mock/patch', patch);
+      await until(async () => (await read()).label === expectedLabel);
+      const { label, headline } = await read();
+      expect(headline.toLowerCase().startsWith(label.toLowerCase()), `${label}: ${headline}`).toBe(false);
+      expect(headline.toLowerCase(), label).not.toMatch(/^(working on|switched off|waiting for you|between tasks|starting)/);
+      return headline;
+    };
+    // Working on a task: the headline is the task itself, so no separate "Task" row repeats it.
+    const working = await check('Working');
+    expect(working).toBe('Answer planning questions on r/gardening with a useful tip');
+    expect(await hero.getByText('Task', { exact: true }).count()).toBe(0);
+    expect(await check('Waiting for you', { control: 'human' })).toMatch(/^Paused while you control the browser/);
+    expect(await check('Budget reached', { control: 'agent', spentToday: 99 })).toMatch(/^Today's model budget is used up/);
+    expect(await check('Switched off', { spentToday: 1, enabled: false })).toBe('Turn the agent on to let it work.');
+    await mockPost('/__mock/patch', { enabled: true });
+  });
+
+
   it('answers a "needs you" card inline and opens Live from the thumbnail', async () => {
     await open(DESKTOP);
     await page.goto('/');

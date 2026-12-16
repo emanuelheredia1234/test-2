@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Campaign } from '../shared/types';
 import type { MarketingService, RequestInfo } from '../server/deps';
 import { createMarketingService } from '../server/marketing';
+import { createPreviewToken, PREVIEW_TTL_MS, verifyPreviewToken } from '../server/marketing/preview';
 import { HttpError, NoProviderError } from '../server/util/errors';
 import { notifyOwner } from '../server/util/notify';
 import { FakeBrain } from './fakes';
@@ -184,6 +185,80 @@ describe('renderPage', () => {
     const page = await publish('gone');
     await t.repos.pages.update(page.id, { status: 'archived' });
     expect(await svc.renderPage('gone', info())).toBeNull();
+  });
+});
+
+describe('owner previews', () => {
+  it('renders a draft with a valid token: no view, noindex, forms posting to the preview lead route', async () => {
+    await svc.savePage({ campaignId: campaign.id, slug: 'draft', title: 'Draft', html: LEAD_PAGE });
+    const page = (await t.repos.pages.getBySlug('draft'))!;
+    const { token } = createPreviewToken(t.box, page);
+    const out = await svc.renderPage('draft', info({ query: { preview: token, ch: 'reddit' } }), { preview: token });
+    expect(out?.preview).toBe(true);
+    expect(out!.headers).toMatchObject({ 'Content-Security-Policy': CSP, 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store' });
+    expect(out!.html).toContain(`action="/p/draft/lead?preview=${token}"`);
+    expect(out!.html).toContain(JSON.stringify(`/p/draft/lead?preview=${token}`));
+    expect(out!.html).toContain('<input type="hidden" name="ch" value="">');
+    expect((await t.repos.pages.get(page.id))!.views).toBe(0);
+    expect(await t.db.query('SELECT * FROM visits')).toHaveLength(0);
+    const thanks = await svc.renderPage('draft', info({ query: { thanks: '1' } }), { preview: token });
+    expect(thanks!.html).toContain('[data-lead-form]{display:none!important}');
+  });
+
+  it('ignores tokens that are forged, expired or made for another page', async () => {
+    await svc.savePage({ campaignId: campaign.id, slug: 'draft', title: 'Draft', html: LEAD_PAGE });
+    const live = await publish('live');
+    const draft = (await t.repos.pages.getBySlug('draft'))!;
+    const other = createPreviewToken(t.box, live).token;
+    const expired = createPreviewToken(t.box, draft, Date.now() - PREVIEW_TTL_MS - 5000).token;
+    for (const token of [other, expired, 'x', `${other.split('.')[0]}.${'A'.repeat(43)}`]) {
+      expect(await svc.renderPage('draft', info(), { preview: token }), token).toBeNull();
+    }
+    const counted = await svc.renderPage('live', info(), { preview: createPreviewToken(t.box, draft).token });
+    expect(counted?.preview).toBeUndefined();
+    expect(counted!.headers['X-Robots-Tag']).toBeUndefined();
+    expect((await t.repos.pages.get(live.id))!.views).toBe(1);
+  });
+
+  it('checks a preview submission like a real one but stores, counts, emits and sends nothing', async () => {
+    const page = await publish('audit');
+    const { token } = createPreviewToken(t.box, page);
+    const events: string[] = [];
+    t.bus.subscribe((e) => events.push(e.type));
+    for (let i = 0; i < 8; i++) {
+      // Not rate limited either: the owner may try the form as often as they like.
+      const lead = await svc.submitLead('audit', { name: 'Owner', email: 'owner@example.com' }, info(), { preview: token });
+      expect(lead).toMatchObject({ id: '', campaignId: campaign.id });
+    }
+    await expectHttpError(svc.submitLead('audit', { name: 'No contact' }, info(), { preview: token }), 400, /email address or phone/);
+    expect(await t.repos.leads.list({})).toHaveLength(0);
+    expect((await t.repos.pages.get(page.id))!.submissions).toBe(0);
+    expect(events).not.toContain('lead.created');
+    expect(notifyOwner).not.toHaveBeenCalled();
+    // A bad token is an ordinary visitor submission.
+    const real = await svc.submitLead('audit', { email: 'visitor@example.com' }, info(), { preview: 'nope' });
+    expect(real!.id).not.toBe('');
+    expect(notifyOwner).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('preview tokens', () => {
+  it('are bound to the page id and slug, expire, and cannot be stretched', () => {
+    const page = { id: 'pg_abc', slug: 'offer' };
+    const now = Date.parse('2026-12-15T12:00:00Z');
+    const { token, expiresAt } = createPreviewToken(t.box, page, now);
+    expect(expiresAt.getTime() - now).toBeGreaterThanOrEqual(PREVIEW_TTL_MS);
+    expect(verifyPreviewToken(t.box, token, page, now)).toBe(true);
+    expect(verifyPreviewToken(t.box, token, page, now + PREVIEW_TTL_MS - 1000)).toBe(true);
+    expect(verifyPreviewToken(t.box, token, page, now + PREVIEW_TTL_MS + 1000)).toBe(false);
+    expect(verifyPreviewToken(t.box, token, { ...page, id: 'pg_other' }, now)).toBe(false);
+    expect(verifyPreviewToken(t.box, token, { ...page, slug: 'offer-2' }, now)).toBe(false);
+    const [, sig] = token.split('.');
+    const later = Math.ceil((now + 2 * PREVIEW_TTL_MS) / 1000).toString(36);
+    expect(verifyPreviewToken(t.box, `${later}.${sig}`, page, now + PREVIEW_TTL_MS)).toBe(false);
+    for (const bad of [null, undefined, 42, '', token.toUpperCase(), `${token}=`, `x${token}`]) {
+      expect(verifyPreviewToken(t.box, bad, page, now)).toBe(false);
+    }
   });
 });
 

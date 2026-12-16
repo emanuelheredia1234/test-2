@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import type { Campaign, MetricsSummary } from '../../../../shared/types';
 import { useAppState } from '../../lib/appState';
 import { cx } from '../../lib/cx';
-import { computeDelta, formatCount, formatUsd, plural, type Delta } from '../../lib/format';
+import { computeDelta, formatCount, formatMoney, formatUsd, plural, type Delta } from '../../lib/format';
 import { useStoredState } from '../../lib/hooks';
 import { Button } from '../ui/Button';
 import { Card, SectionTitle } from '../ui/Card';
@@ -16,7 +16,7 @@ import { ErrorCard } from './ErrorCard';
 import { MetricChart } from './MetricChart';
 import { RankedBars } from './RankedBars';
 import { RecordSaleSheet } from './RecordSaleSheet';
-import { channelLabel, formatRate, funnel, METRICS, ratio, type MetricKey } from './resultsLogic';
+import { channelLabel, formatRate, funnel, METRICS, ratio, revenueView, type MetricKey, type RevenueView } from './resultsLogic';
 import { useLeads, useMetrics } from './useResultsData';
 
 const RANGES = [
@@ -30,6 +30,11 @@ const TILE_ORDER: readonly MetricKey[] = ['views', 'clicks', 'leads', 'conversio
 
 const money = (v: number) => formatUsd(v);
 const moneyTick = (v: number) => (v >= 10_000 ? `$${formatCount(v)}` : formatUsd(v, { whole: true }).replace(/\.00$/, ''));
+/** Revenue amounts: in the sales' currency, or plain numbers when amounts of several currencies are added up. */
+const revenueFormat = (r: RevenueView) => (v: number) =>
+  r.mixed ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : formatMoney(v, r.currency);
+const revenueTick = (r: RevenueView) => (v: number) =>
+  r.mixed || v >= 10_000 ? formatCount(v) : formatMoney(v, r.currency).replace(/[.,]00$/, '');
 
 function DeltaLine({ delta, upIsGood, period }: { delta: Delta; upIsGood: boolean; period: string }) {
   const good = delta.direction === 'new' || (delta.direction === 'up' && upIsGood) || (delta.direction === 'down' && !upIsGood);
@@ -61,7 +66,10 @@ function MetricTile({
   extra: string | null;
 }) {
   const def = METRICS[metric];
-  const value = data.totals[metric];
+  // Revenue is shown in its own currency; with sales in several currencies, the main one (the rest in the line below).
+  const revenue = metric === 'revenue' ? revenueView(data) : null;
+  const value = revenue ? revenue.revenue : data.totals[metric];
+  const previous = revenue ? revenue.previous : data.previous[metric];
   return (
     <button
       type="button"
@@ -78,9 +86,9 @@ function MetricTile({
         {selected ? <ChartNoAxesColumn className="size-4 shrink-0 text-accent" aria-label="In the chart" /> : null}
       </span>
       <span className="text-[1.625rem] font-semibold leading-tight tracking-tight text-ink">
-        {def.money ? formatUsd(value) : formatCount(value)}
+        {revenue ? formatMoney(value, revenue.currency) : def.money ? formatUsd(value) : formatCount(value)}
       </span>
-      <DeltaLine delta={computeDelta(value, data.previous[metric])} upIsGood={def.upIsGood} period={`vs prior ${data.days} days`} />
+      <DeltaLine delta={computeDelta(value, previous)} upIsGood={def.upIsGood} period={`vs prior ${data.days} days`} />
       {extra ? <span className="truncate text-xs text-ink-3">{extra}</span> : null}
     </button>
   );
@@ -96,8 +104,11 @@ function tileExtra(metric: MetricKey, data: MetricsSummary): string | null {
     return data.totals.views ? `${formatRate(ratio(data.totals.conversions, data.totals.views))} end in a sale` : 'Landing page views';
   }
   if (metric === 'revenue') {
-    const avg = ratio(data.totals.revenue, data.totals.conversions);
-    return avg === null ? 'No sales yet' : `${formatUsd(avg)} per sale`;
+    const r = revenueView(data);
+    if (r.others.length) return `Also ${r.others.map((o) => formatMoney(o.revenue, o.currency)).join(', ')}`;
+    if (r.mixed) return `Only ${r.currency} now; before, other currencies too`;
+    const avg = ratio(r.revenue, r.sales);
+    return avg === null ? 'No sales yet' : `${formatMoney(avg, r.currency)} per sale`;
   }
   if (metric === 'costUsd') {
     const perLead = ratio(data.totals.costUsd, data.totals.leads);
@@ -221,6 +232,7 @@ export function Overview({ campaign }: { campaign: Campaign }) {
   const leads = useLeads(campaign.id);
   const data = metrics.data;
   const def = METRICS[metric];
+  const revenue = data && metric === 'revenue' ? revenueView(data) : null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -251,7 +263,9 @@ export function Overview({ campaign }: { campaign: Campaign }) {
                   {def.perDay}
                 </h2>
                 <p className="text-sm text-ink-3">
-                  Last {data.days} days · pick a tile to switch
+                  {revenue?.mixed
+                    ? `Last ${data.days} days · sales in several currencies, added up as they are`
+                    : `Last ${data.days} days · pick a tile to switch`}
                 </p>
               </div>
               <Button size="sm" variant="ghost" icon={Table2} aria-pressed={table} onClick={() => setTable((t) => !t)}>
@@ -262,8 +276,8 @@ export function Overview({ campaign }: { campaign: Campaign }) {
               <MetricChart
                 points={data.series.map((p) => ({ day: p.day, value: p[metric] }))}
                 name={def.label}
-                format={def.money ? money : formatCount}
-                formatTick={def.money ? moneyTick : formatCount}
+                format={revenue ? revenueFormat(revenue) : def.money ? money : formatCount}
+                formatTick={revenue ? revenueTick(revenue) : def.money ? moneyTick : formatCount}
                 showTable={table}
               />
             ) : (

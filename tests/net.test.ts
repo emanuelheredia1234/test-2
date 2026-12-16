@@ -4,6 +4,14 @@ import zlib from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertPublicUrl, isPrivateAddress, safeFetch, UnsafeUrlError, type Resolver } from '../server/util/net';
 
+// These tests exercise direct connections. In a sandbox that routes Node through an environment proxy
+// (NODE_USE_ENV_PROXY=1) the guard deliberately leaves name resolution to the proxy, so the flag is cleared here.
+const savedProxyFlag = process.env.NODE_USE_ENV_PROXY;
+delete process.env.NODE_USE_ENV_PROXY;
+afterAll(() => {
+  if (savedProxyFlag !== undefined) process.env.NODE_USE_ENV_PROXY = savedProxyFlag;
+});
+
 /** A loopback server that counts requests and serves a few fixed routes. */
 let server: http.Server;
 let port = 0;

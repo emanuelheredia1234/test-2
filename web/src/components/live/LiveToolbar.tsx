@@ -17,16 +17,22 @@ export function addressToUrl(input: string): string | null {
   return url ?? `https://duckduckgo.com/?q=${encodeURIComponent(text)}`;
 }
 
-/** Back / forward / reload, the address bar and the tab list. Usable only while the owner is driving. */
+/**
+ * Back / forward / reload, the address bar and the tab list. Usable only while the owner is driving and the live
+ * connection is up (these travel over it).
+ */
 export function LiveToolbar({
   browser,
-  driving,
+  driving: drivingRaw,
+  connected = true,
   send,
 }: {
   browser: BrowserStatus | null;
   driving: boolean;
+  connected?: boolean;
   send: (msg: LiveClientMessage) => boolean;
 }) {
+  const driving = drivingRaw && connected;
   const [address, setAddress] = useState(browser?.url ?? '');
   const [editing, setEditing] = useState(false);
   const [tabsOpen, setTabsOpen] = useState(false);
@@ -140,7 +146,9 @@ export function LiveToolbar({
             New tab
           </Button>
         ) : (
-          <p className="mt-3 text-sm text-ink-3">Take control to switch, open or close tabs.</p>
+          <p className="mt-3 text-sm text-ink-3">
+            {drivingRaw ? 'Reconnecting to the browser. Tabs can be changed again once it is back.' : 'Take control to switch, open or close tabs.'}
+          </p>
         )}
       </Sheet>
     </div>

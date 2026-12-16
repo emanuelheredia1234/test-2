@@ -7,11 +7,10 @@ import { BudgetExceededError, NoProviderError } from '../util/errors';
 import { createLogger } from '../util/log';
 import { errorMessage, isAbortError, sleep, truncate } from '../util/misc';
 import { actionLine, actionSignature, deriveNote, objectiveBlock, oneLine, stableBlocks, stepRecord, volatileText } from './context';
-import { APPROVAL_WINDOW_STEPS } from './guard';
+import { loadTaskGrants } from './grants';
 import { buildSystemPrompt } from './prompts';
 import { executeCalls, MAX_CALLS_PER_STEP, type StepExecution } from './tools/execute';
-import { isApproval } from './tools/human';
-import { carriedSpendUsd } from './tools/spend';
+import { recordLateSpendApproval } from './tools/spend';
 import { getTools } from './tools/index';
 import type { AgentTool, LoopOptions, LoopOutcome, LoopResult, RunState, ToolContext, ToolGroup } from './types';
 
@@ -168,27 +167,18 @@ class AgentRun {
     const playbook = playbookDigest(pool);
     this.system = buildSystemPrompt({ appName: config.appName, campaign: this.opts.campaign, settings: current, kind: this.opts.kind, toolGroups: this.groups, playbook });
 
+    // Approvals carry over only as the specific, unused grants of this task (one kind of action on one site each).
     const task = this.opts.task;
     if (!task) return;
-    const weekAgo = Date.now() - 7 * 86_400_000;
-    const answered = (await repos.help.list({ status: 'resolved', campaignId: this.opts.campaign.id, limit: 200 })).filter(
-      (h) => h.taskId === task.id && Date.parse(h.resolvedAt ?? h.createdAt) >= weekAgo && isApproval(h.response),
-    );
-    // Purchase buttons unlock again only for a spend approved for this task (request_spend), up to its amount; an
-    // answered ask_owner kind "payment" (the owner entering a card) approves no spending by itself.
-    const carried = await carriedSpendUsd(this.deps, task.id, answered, weekAgo);
-    if (carried !== null) {
-      this.state.flags.spendApproved = true;
-      this.state.flags.spendApprovedUsd = carried;
-    }
-    const approvals = answered.filter((h) => h.kind === 'approval' || h.kind === 'payment');
-    if (approvals.length === 0) return;
-    this.state.flags.approvedAtStep = 0;
+    const { grants, approvedLater } = await loadTaskGrants(this.deps, this.opts.campaign.id, task.id);
+    for (const help of approvedLater) await recordLateSpendApproval(this.deps, help, this.run.id);
+    if (grants.length === 0) return;
+    this.state.flags.grants = grants;
     this.attention.push(
-      `The owner already approved for this task (valid for the first ${APPROVAL_WINDOW_STEPS} steps): ${approvals
-        .slice(0, 3)
-        .map((h) => `"${truncate(h.title, 120)}" → "${truncate(h.response ?? '', 120)}"`)
-        .join('; ')}.`,
+      `The owner approved for this task and it is not used yet: ${grants
+        .slice(0, 5)
+        .map((g) => `${g.summary}${g.usesLeft > 1 ? ` (${g.usesLeft} left)` : ''}`)
+        .join('; ')}. Each approval covers only that action on that site, once; anything else needs its own approval.`,
     );
   }
 

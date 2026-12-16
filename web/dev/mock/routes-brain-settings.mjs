@@ -73,6 +73,52 @@ export function registerBrainSettings(router) {
     return s.settings;
   });
 
+  // As server/http/routes/settings.ts: a test message to the saved webhook (nothing is sent by the mock). Addresses
+  // containing "fail" answer like a refusing webhook; private hosts like the outbound guard.
+  r('POST', '/api/settings/notify-test', ({ s }) => {
+    const url = s.settings.notifyWebhookUrl;
+    if (!url) throw invalid('Save a notification webhook address first, then send a test.');
+    const host = (() => {
+      try {
+        return new URL(url).hostname;
+      } catch {
+        return '';
+      }
+    })();
+    if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.)/.test(host)) {
+      return { ok: false, status: null, message: `Not sent: ${host} is a private address and cannot be opened. Use a public https address.` };
+    }
+    if (/fail/i.test(url)) return { ok: false, status: 404, message: 'The webhook refused the message (HTTP 404 Not Found). Check that the address is still valid.' };
+    return { ok: true, status: 200, message: 'Sent. The webhook accepted the message (HTTP 200 OK).' };
+  });
+
+  // As GET /api/usage: calls, tokens and cost per provider, model and role. The mock derives them from its runs.
+  r('GET', '/api/usage', ({ s, query }) => {
+    const raw = query.get('days');
+    if (raw !== null && raw !== '' && !Number.isInteger(Number(raw))) throw invalid('days must be a whole number');
+    const days = Math.max(1, Math.min(365, Number(raw) || 30));
+    const since = new Date(Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) - (days - 1) * 86_400_000);
+    const rows = new Map();
+    const add = (provider, model, role, calls, inputTokens, outputTokens, costUsd) => {
+      const key = `${provider}:${model}:${role}`;
+      const row = rows.get(key) ?? { provider, model, role, calls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 };
+      row.calls += calls;
+      row.inputTokens += inputTokens;
+      row.outputTokens += outputTokens;
+      row.costUsd = Math.round((row.costUsd + costUsd) * 1e6) / 1e6;
+      rows.set(key, row);
+    };
+    for (const run of s.runs) {
+      if (!run.provider || !run.model || Date.parse(run.startedAt) < since.getTime()) continue;
+      add(run.provider, run.model, run.kind === 'chat' ? 'fast' : 'agent', Math.max(1, run.steps), run.inputTokens, run.outputTokens, run.costUsd);
+    }
+    if (s.runs.length) add('google', 'gemini-flash', 'fast', 42, 61_000, 8_200, 0.03);
+    const list = [...rows.values()].sort((a, b) => b.costUsd - a.costUsd || b.calls - a.calls);
+    const totals = { calls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 };
+    for (const r of list) for (const k of Object.keys(totals)) totals[k] += r[k];
+    return { days, since: since.toISOString(), rows: list, totals };
+  });
+
   r('POST', '/api/auth/password', ({ s, body }) => {
     if (typeof body.newPassword !== 'string' || body.newPassword.length < 8) throw invalid('Use at least 8 characters');
     if (body.currentPassword !== s.password) throw new HttpError(401, 'unauthorized', 'The current password is not right');

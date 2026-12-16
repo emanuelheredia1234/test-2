@@ -14,15 +14,19 @@ import { Skeleton } from '../ui/Skeleton';
 import { Switch } from '../ui/Switch';
 import { Meter } from '../viz/Meter';
 
+/**
+ * Shown under the phase label when the server sends no detail. Like the server's details, each one reads as the
+ * next sentence after the label ("Switched off" → "Turn it on to let it work."), never repeating it.
+ */
 const FALLBACK_DETAIL: Record<AgentStatus['phase'], string> = {
-  working: 'Working on its current task.',
-  starting: 'Getting ready.',
-  idle: 'Resting between tasks.',
+  working: 'On its current task.',
+  starting: 'Getting ready to work.',
+  idle: 'Resting until the next task is due.',
   waiting_human: 'Everything it can do next needs you first.',
   budget_exhausted: 'Today’s AI budget is used up. It continues tomorrow.',
   no_provider: 'Add an AI provider key so it can think.',
   no_campaign: 'Give it a product to sell.',
-  stopped: 'Switched off. Turn it on to let it work.',
+  stopped: 'Turn it on to let it work.',
   error: 'Something went wrong. It will retry on its own.',
 };
 
@@ -50,7 +54,8 @@ export function StatusHero() {
   const view = phaseView(agent.phase);
   const detail = agent.detail?.trim() || FALLBACK_DETAIL[agent.phase];
   const run = agent.currentRun;
-  const task = agent.currentTask;
+  // While it works on a task the headline already is the task's title: no need for a "Task" row repeating it.
+  const task = agent.currentTask && agent.currentTask.title.trim() !== detail ? agent.currentTask : null;
   const hasDraft = state.campaigns.some((c) => c.status === 'draft');
 
   return (
@@ -87,7 +92,7 @@ export function StatusHero() {
               <dt className="shrink-0 text-ink-3">Task</dt>
               <dd className="truncate text-ink-2">{task.title}</dd>
             </div>
-          ) : run ? (
+          ) : run && !agent.currentTask && run.title.trim() !== detail ? (
             <div className="min-w-0">
               <dt className="sr-only">Run</dt>
               <dd className="truncate text-ink-2">{run.title}</dd>

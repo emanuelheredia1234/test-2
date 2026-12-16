@@ -87,7 +87,8 @@ export interface TypeOptions {
   allowPayment?: boolean;
   /**
    * Type only when both the page and the frame that holds the target element are on one of these hosts (exact
-   * match, "www." ignored); otherwise refuse with ok=false. Requires `index`. Used for vault credentials.
+   * match, "www." ignored; an entry "host:port" also needs that port); otherwise refuse with ok=false. Requires
+   * `index`. Used for vault credentials.
    */
   onlyHosts?: string[];
   /**

@@ -187,13 +187,26 @@ describe('Results', () => {
   it('previews a page in a sandbox, edits its HTML and publishes a draft', async () => {
     await open(DESKTOP);
     await page.goto('/results/pages');
+    const views = byId(mock.state.pages, 'pag_planner01').views;
+    const leads = mock.state.leads.length;
     const published = page.locator('section', { hasText: 'Sprout Planner: sow at the right time' }).first();
     await published.getByRole('button', { name: 'Preview' }).click();
     const frame = page.locator('iframe').first();
     await frame.waitFor();
-    expect(await frame.getAttribute('sandbox')).toBe('allow-scripts');
-    expect(await frame.getAttribute('src')).toMatch(/\/p\/sprout-planner$/);
-    await page.keyboard.press('Escape');
+    // The page as served, through a signed preview address: scripts and the form work, nothing is counted.
+    expect(await frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+    expect(await frame.getAttribute('src')).toMatch(/^\/p\/sprout-planner\?preview=[0-9a-z]+\.[A-Za-z0-9]+$/);
+    const inside = page.frameLocator('iframe').first();
+    await inside.getByRole('heading', { name: /Sprout Planner/ }).waitFor();
+    await page.getByText('Your preview is not counted as a visit').waitFor();
+    await inside.getByPlaceholder('you@example.com').fill('owner@example.com');
+    await inside.getByRole('button', { name: 'Send me the calendar' }).click();
+    // The preview lead route answers with the thank-you view of the preview, and stores nothing.
+    await until(() => page.frames().some((f) => /\/p\/sprout-planner\?preview=.+&thanks=1$/.test(f.url())));
+    expect(byId(mock.state.pages, 'pag_planner01').views).toBe(views);
+    expect(mock.state.leads.length).toBe(leads);
+    // Keys typed into the page stay in its frame, so close with the button.
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
     await frame.waitFor({ state: 'detached' });
 
     await published.getByRole('button', { name: 'Edit HTML' }).click();
@@ -210,15 +223,73 @@ describe('Results', () => {
     await draft.getByRole('button', { name: 'Preview' }).click();
     const draftFrame = page.locator('iframe').first();
     await draftFrame.waitFor();
-    // Drafts are not public: their HTML is shown with every sandbox permission off.
-    expect(await draftFrame.getAttribute('sandbox')).toBe('');
-    expect(await draftFrame.getAttribute('src')).toBeNull();
+    // Drafts are not public, but the preview address shows them as they will look.
+    expect(await draftFrame.getAttribute('src')).toMatch(/^\/p\/spring-sowing-calendar\?preview=/);
+    await page.frameLocator('iframe').first().getByRole('heading', { name: 'Spring sowing calendar (free)' }).waitFor();
+    expect((await fetch(`${mock.url}/p/spring-sowing-calendar`)).status).toBe(404);
+    expect(byId(mock.state.pages, draftId).views).toBe(0);
     await page.keyboard.press('Escape');
     await draftFrame.waitFor({ state: 'detached' });
 
     await draft.getByRole('button', { name: 'Publish' }).click();
     await until(() => byId(mock.state.pages, draftId).status === 'published');
     await draft.getByRole('button', { name: 'Unpublish' }).waitFor();
+  });
+
+  it('creates a tracked link to a landing page or a web address', async () => {
+    await open(PHONE);
+    await page.goto('/results/links');
+    await page.getByText(/4 links · 333 clicks in total/).waitFor();
+    await page.getByRole('button', { name: 'New link' }).click();
+    const sheet = page.getByRole('dialog', { name: 'New tracked link' });
+    await sheet.getByLabel('What it is for').fill('March newsletter');
+    await sheet.getByLabel('Where you will share it').fill('Newsletter');
+    await sheet.getByText('Counted as “Newsletter”.').waitFor();
+    // A landing page is the default destination; the draft is marked.
+    await sheet.getByLabel('Landing page').selectOption({ label: 'Spring sowing calendar (free) (draft)' });
+    await sheet.getByText('This page is a draft').waitFor();
+    await sheet.getByLabel('Landing page').selectOption({ label: 'Sprout Planner: sow at the right time, every time' });
+    await sheet.getByRole('button', { name: 'Create link' }).click();
+    await sheet.waitFor({ state: 'detached' });
+    const created = mock.state.links[0];
+    expect(created).toMatchObject({ label: 'March newsletter', channel: 'newsletter', targetUrl: `${mock.url}/p/sprout-planner` });
+    await page.getByText('March newsletter').waitFor();
+    await page.getByText(/5 links/).waitFor();
+
+    await page.getByRole('button', { name: 'New link' }).click();
+    await sheet.getByRole('radio', { name: 'Web address' }).click();
+    await sheet.getByLabel('Web address').fill('not a web address');
+    await sheet.getByRole('button', { name: 'Create link' }).click();
+    await sheet.getByText('Enter a web address such as https://example.com/offer.').waitFor();
+    // The server's guard answers too: a private address is refused with its reason.
+    await sheet.getByLabel('Web address').fill('http://192.168.1.10/admin');
+    await sheet.getByRole('button', { name: 'Create link' }).click();
+    await page.getByText(/The link was not created: 192\.168\.1\.10 is a private address/).waitFor();
+    await sheet.getByLabel('Web address').fill('sproutplanner.example/buy?ref=flyer');
+    await sheet.getByLabel('Where you will share it').fill('Flyer');
+    await sheet.getByRole('button', { name: 'Create link' }).click();
+    await sheet.waitFor({ state: 'detached' });
+    expect(mock.state.links[0]).toMatchObject({ targetUrl: 'https://sproutplanner.example/buy?ref=flyer', channel: 'flyer', label: '' });
+  });
+
+  it('shows revenue in the currency of the sales, and says when currencies are mixed', async () => {
+    await open(DESKTOP);
+    await page.goto('/results');
+    const tile = page.getByRole('radio', { name: /Revenue/ });
+    await tile.waitFor();
+    expect(await tile.innerText()).toMatch(/\$\d/);
+    const res = await fetch(`${mock.url}/hook/conversion/${CAMPAIGN}?key=whk_demo_7f3a9c`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: 4000, currency: 'eur' }),
+    });
+    expect(await res.json()).toEqual({ ok: true });
+    await page.reload();
+    await tile.waitFor();
+    await until(async () => /€4,000\.00/.test(await tile.innerText()));
+    expect(await tile.innerText()).toMatch(/Also \$/);
+    await tile.click();
+    await page.getByText('sales in several currencies, added up as they are').waitFor();
   });
 
   it('copies and deletes a tracked link after confirming', async () => {

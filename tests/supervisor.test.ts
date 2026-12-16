@@ -90,16 +90,33 @@ async function onboarded(id: string): Promise<Campaign | null> {
 
 // ───────────────────────────────────────────── phases
 
+/** The dashboard's label of each phase (web/src/lib/agentView.ts); the detail is shown right after it. */
+const PHASE_LABEL: Record<AgentStatus['phase'], string> = {
+  working: 'Working', starting: 'Starting up', idle: 'Between tasks', waiting_human: 'Waiting for you', budget_exhausted: 'Budget reached',
+  no_provider: 'Needs an AI key', no_campaign: 'Nothing to sell yet', stopped: 'Switched off', error: 'Having trouble',
+};
+/** The detail reads as the next sentence after the label: it does not start by saying the phase again. */
+function expectReadsAfterLabel(s: AgentStatus): void {
+  const first = s.detail.toLowerCase();
+  expect(s.detail.trim(), s.phase).not.toBe('');
+  expect(first.startsWith(PHASE_LABEL[s.phase].toLowerCase()), `${s.phase}: "${s.detail}"`).toBe(false);
+  for (const echo of ['switched off', 'starting', 'working on', 'waiting for you', 'no ai provider', 'no active campaign', 'between tasks']) {
+    expect(first.startsWith(echo), `${s.phase}: "${s.detail}"`).toBe(false);
+  }
+}
+
 describe('phase decisions', () => {
   it('stays stopped while switched off, then works once enabled', async () => {
     await setup({ enabled: false });
     sup.start();
     const s = await phase('stopped');
     expect(s.enabled).toBe(false);
+    expectReadsAfterLabel(s);
     const after = await sup.enable();
     expect(after.enabled).toBe(true);
+    expectReadsAfterLabel(after);
     expect(await deps.repos.kv.get('agent')).toEqual({ enabled: true });
-    await phase('no_campaign');
+    expectReadsAfterLabel(await phase('no_campaign'));
     expect(calls).toHaveLength(0);
   });
 
@@ -108,6 +125,7 @@ describe('phase decisions', () => {
     deps.brain.providerList = [];
     sup.start();
     const s = await phase('no_provider');
+    expectReadsAfterLabel(s);
     expect(Date.parse(s.nextWakeAt!)).toBe(clock + 60_000);
     deps.brain.providerList = ['anthropic'];
     sup.wake();
@@ -122,6 +140,7 @@ describe('phase decisions', () => {
     const s = await phase('budget_exhausted');
     expect(s.nextWakeAt).toBe('2026-12-16T00:00:00.000Z');
     expect(s.spentTodayUsd).toBe(12);
+    expectReadsAfterLabel(s);
     await deps.settings.update({ dailyBudgetUsd: 50 });
     await phase('no_campaign');
   });
@@ -134,6 +153,7 @@ describe('phase decisions', () => {
     const s = await phase('idle');
     expect(s.nextWakeAt).toBe(later.notBefore);
     expect(s.detail).toContain('scheduled task');
+    expectReadsAfterLabel(s);
     expect(calls).toHaveLength(0);
   });
 
@@ -146,6 +166,8 @@ describe('phase decisions', () => {
     sup.start();
     const s = await phase('waiting_human');
     expect(s.openHelp).toBe(1);
+    expect(s.detail).toMatch(/^1 task needs your answer or approval\./);
+    expectReadsAfterLabel(s);
     expect(calls.map((o) => o.title)).toEqual([`Plan the next tasks: ${c.name}`]);
     expect(calls[0]!.maxSteps).toBeLessThan(20);
     expect(calls[0]!.objective).toContain('add_task');
@@ -167,6 +189,7 @@ describe('phase decisions', () => {
     sup.start();
     const s = await phase('error');
     expect(s.lastError).toBe('database hiccup');
+    expectReadsAfterLabel(s);
     await until(() => events.some((e) => e.type === 'log' && e.level === 'error' && e.title.includes('database hiccup')), 'the error log event');
     sup.wake();
     const ok = await phase('no_campaign');
@@ -181,6 +204,7 @@ describe('phase decisions', () => {
     // Status events are published after the phase changes, so wait for them instead of reading at once.
     await until(() => phases().includes('no_campaign'), 'the no_campaign status event');
     expect(phases()).toContain('starting');
+    for (const e of events.filter((x) => x.type === 'agent.status')) expectReadsAfterLabel(e.data as unknown as AgentStatus);
   });
 });
 

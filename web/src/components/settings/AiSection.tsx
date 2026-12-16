@@ -11,7 +11,7 @@ import {
   type ProviderStatus,
 } from '../../../../shared/types';
 import { api, errorMessage } from '../../lib/api';
-import { formatUsd, plural } from '../../lib/format';
+import { formatCount, formatUsd, plural } from '../../lib/format';
 import { useResource } from '../../lib/hooks';
 import { useLive } from '../../lib/live';
 import { toast } from '../../lib/toast';
@@ -23,11 +23,11 @@ import { Select } from '../ui/Field';
 import { Skeleton } from '../ui/Skeleton';
 import { Meter } from '../viz/Meter';
 import { SectionHeading } from './FormCard';
-import { costByModel, decodeChoice, effectiveModel, encodeChoice, modelsForRole, ROLE_TEXT } from './logic';
+import { decodeChoice, effectiveModel, encodeChoice, modelsForRole, ROLE_TEXT, usageByModel } from './logic';
 import { useSettingsData } from './SettingsContext';
 import { SpendChart } from './SpendChart';
 
-const RUN_SAMPLE = 200;
+const USAGE_DAYS = 30;
 
 /** AI and spend: today's spend against the budget, history, per-model costs, provider keys, models per role. */
 export function AiSection({ settings }: { settings: AppSettings }) {
@@ -80,12 +80,11 @@ function useModelCatalog(providers: readonly ProviderStatus[]): Catalog {
 function SpendCard({ settings, labelOf }: { settings: AppSettings; labelOf: Catalog['labelOf'] }) {
   const agent = useLive((s) => s.agent);
   const metrics = useResource('settings:spend:14', (signal) => api.metrics({ days: 14 }, signal), { refreshMs: 60_000 });
-  const runs = useResource(`settings:runs:${RUN_SAMPLE}`, (signal) => api.runs.list({ limit: RUN_SAMPLE }, signal), { refreshMs: 60_000 });
+  const usage = useResource(`settings:usage:${USAGE_DAYS}`, (signal) => api.usage({ days: USAGE_DAYS }, signal), { refreshMs: 60_000 });
   const spent = agent?.spentTodayUsd ?? 0;
   const budget = agent?.dailyBudgetUsd ?? settings.dailyBudgetUsd;
-  const byModel = costByModel(runs.data ?? []);
+  const byModel = usageByModel(usage.data?.rows ?? []);
   const topCost = Math.max(0, ...byModel.map((m) => m.costUsd));
-  const sampled = runs.data?.length ?? 0;
   // Today's bar is still filling up: the live figure is fresher than the last metrics poll, and matches the meter.
   const series = (metrics.data?.series ?? []).map((p, i, all) => (i === all.length - 1 && agent ? { ...p, costUsd: spent } : p));
   const total = series.reduce((sum, p) => sum + (Number.isFinite(p.costUsd) ? p.costUsd : 0), 0);
@@ -124,13 +123,15 @@ function SpendCard({ settings, labelOf }: { settings: AppSettings; labelOf: Cata
       </div>
 
       <div className="flex flex-col gap-2">
-        <h3 className="text-sm font-semibold text-ink">By model</h3>
-        {runs.loading ? (
+        <h3 className="text-sm font-semibold text-ink">
+          By model <span className="font-normal text-ink-3">· last {USAGE_DAYS} days</span>
+        </h3>
+        {usage.loading ? (
           <Skeleton className="h-16 w-full" />
-        ) : !runs.data ? (
-          <InlineRetry what="the runs" onRetry={() => void runs.reload()} error={runs.error} />
+        ) : !usage.data ? (
+          <InlineRetry what="the spend by model" onRetry={() => void usage.reload()} error={usage.error} />
         ) : byModel.length === 0 ? (
-          <p className="text-sm text-ink-3">No runs yet. Costs show up here once the agent starts working.</p>
+          <p className="text-sm text-ink-3">No AI calls in the last {USAGE_DAYS} days. Costs show up here once the agent starts working.</p>
         ) : (
           <>
             <ul className="flex flex-col gap-3" aria-label="Spend by model">
@@ -140,9 +141,12 @@ function SpendCard({ settings, labelOf }: { settings: AppSettings; labelOf: Cata
                     <span className="min-w-0 truncate text-ink">{labelOf(m.provider, m.model)}</span>
                     <span className="shrink-0 tabular-nums">
                       <span className="font-semibold text-ink">{formatUsd(m.costUsd)}</span>
-                      <span className="text-ink-3"> · {plural(m.runs, 'run')}</span>
+                      <span className="text-ink-3"> · {plural(m.calls, 'call')}</span>
                     </span>
                   </div>
+                  <p className="truncate text-xs text-ink-3">
+                    {roleList(m.roles)} · {formatCount(m.tokens)} tokens
+                  </p>
                   <div className="h-2 w-full rounded-full bg-surface-2" aria-hidden>
                     <div
                       className="h-full rounded-full bg-accent"
@@ -155,13 +159,24 @@ function SpendCard({ settings, labelOf }: { settings: AppSettings; labelOf: Cata
               ))}
             </ul>
             <p className="text-xs text-ink-3">
-              {sampled >= RUN_SAMPLE ? `From the last ${RUN_SAMPLE} runs.` : `From all ${plural(sampled, 'run')} so far.`}
+              {formatUsd(usage.data.totals.costUsd)} over {plural(usage.data.totals.calls, 'AI call')}
+              {byModel.length > 6 ? `, ${plural(byModel.length - 6, 'more model')} not shown` : ''}.
             </p>
           </>
         )}
       </div>
     </Card>
   );
+}
+
+/** "Agent and research" — the jobs a model did, in the words of the Models card. */
+function roleList(roles: readonly (ModelRole | '')[]): string {
+  const names = roles.map((r, i) => {
+    const name = r ? ROLE_TEXT[r].label : 'Other jobs';
+    return i === 0 ? name : name.toLowerCase();
+  });
+  if (names.length <= 1) return names[0] ?? 'Other jobs';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 function InlineRetry({ what, error, onRetry }: { what: string; error: unknown; onRetry: () => void }) {
@@ -264,10 +279,8 @@ function RoleRow({ role, settings, providers, catalog }: { role: ModelRole; sett
     const choice = decodeChoice(next);
     setBusy(true);
     try {
-      // `null` unpins the role (the server's settings route accepts it; see the report's change request).
-      await save({
-        models: { [role]: choice } as unknown as AppSettings['models'],
-      });
+      // `null` unpins the role: the job goes back to the automatic choice.
+      await save({ models: { [role]: choice } });
       toast.success(
         choice
           ? `${ROLE_TEXT[role].label}: pinned to ${catalog.labelOf(choice.provider, choice.model)}`

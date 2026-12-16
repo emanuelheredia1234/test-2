@@ -341,7 +341,12 @@ describe('task runs', () => {
     const c = await campaign();
     await deps.repos.tasks.create({ campaignId: c.id, title: 'Sign up on the forum', priority: 90 });
     sup.start();
-    await until(async () => (await sup.status()).phase === 'working', 'working');
+    const working = await until(async () => {
+      const x = await sup.status();
+      return x.phase === 'working' ? x : null;
+    }, 'working');
+    // Shown after the "Working" label (and the task row), so the detail is the task itself, not "Working on: …".
+    expect(working.detail).toBe('Sign up on the forum');
     deps.browser.setControl('human');
     const s = await until(async () => {
       const x = await sup.status();

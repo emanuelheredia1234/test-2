@@ -229,8 +229,10 @@ export function registerCore(router) {
     return t;
   });
   r('DELETE', '/api/tasks/:id', ({ s, params }) => {
-    find(s.tasks, params.id, 'Task');
-    s.tasks = s.tasks.filter((t) => t.id !== params.id);
+    const t = find(s.tasks, params.id, 'Task');
+    s.tasks = s.tasks.filter((x) => x.id !== params.id);
+    // As server/http/routes/tasks.ts: the deleted task travels with the event so open lists drop it.
+    emit(s, 'task.updated', { title: `You deleted the task: ${t.title.slice(0, 120)}`, campaignId: t.campaignId, data: { task: t, deleted: true } });
     return ok;
   });
   r('GET', '/api/runs', ({ s, query }) => {

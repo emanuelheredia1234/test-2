@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentEvent, Campaign } from '../shared/types';
 import { runLoop } from '../server/agent/loop';
 import { helpWait } from '../server/agent/tools/human';
+import { MAX_POSTS_PER_SITE_PER_DAY } from '../server/agent/grants';
 import { spendKey, type SpendLedger } from '../server/agent/tools/spend';
 import type { LoopOptions, ToolGroup } from '../server/agent/types';
-import { createTestDeps, type TestDeps } from './fakes';
+import { createTestDeps, type FakePage, type TestDeps } from './fakes';
 
 const ALL_GROUPS: ToolGroup[] = ['browser', 'research', 'memory', 'tasks', 'selling', 'files', 'accounts', 'human', 'control'];
 
@@ -163,6 +164,70 @@ describe('accounts', () => {
   });
 });
 
+describe('vault: ports and the rest of the step', () => {
+  const loginPage: FakePage = {
+    title: 'Sign in',
+    elements: [
+      { tag: 'input', role: 'textbox', name: 'Email', attrs: { type: 'email' } },
+      { tag: 'input', role: 'textbox', name: 'Password', attrs: { type: 'password' }, sensitive: 'password' },
+      { tag: 'input', role: 'checkbox', name: 'Remember me', attrs: { type: 'checkbox' } },
+      { tag: 'button', role: 'button', name: 'Log in', attrs: {} },
+    ],
+  };
+
+  it('an account saved with a non-default port is typed only on that origin', async () => {
+    const owner = await deps.repos.accounts.create({ site: '127.0.0.1', username: 'admin', password: 'Local-Admin-123!', loginUrl: 'http://127.0.0.1:8080/login', createdBy: 'owner' });
+    deps.browser.pages['http://127.0.0.1:9999/login'] = loginPage;
+    deps.browser.pages['http://127.0.0.1:8080/login'] = loginPage;
+    deps.brain
+      .enqueueTool('navigate', { url: 'http://127.0.0.1:9999/login' })
+      .enqueueTool('fill_credentials', { account_id: owner.id, submit: false })
+      .enqueueTool('navigate', { url: 'http://127.0.0.1:8080/login' })
+      .enqueueTool('fill_credentials', { account_id: owner.id, submit: false })
+      .enqueueTool('save_account', { site: '127.0.0.1:3000', username: 'me@acme.test', generate_password: true })
+      .enqueueTool('finish', { status: 'done', summary: 'ok' });
+    await runLoop(deps, options());
+    expect(stepText(2)).toContain('The current page (127.0.0.1:9999) does not belong to 127.0.0.1');
+    const typed = deps.browser.actions.filter((a) => a.action === 'type');
+    expect(typed.map((a) => (a.args as { onlyHosts?: string[] }).onlyHosts)).toEqual([['127.0.0.1:8080'], ['127.0.0.1:8080']]);
+    // The agent's own account given with a port keeps it as its sign-in origin.
+    const mine = (await deps.repos.accounts.list({ site: '127.0.0.1' })).find((a) => a.username === 'me@acme.test');
+    expect(mine?.loginUrl).toBe('http://127.0.0.1:3000/');
+  });
+
+  it('fill_credentials without submit lets the rest of the step run on the same page', async () => {
+    const acc = await deps.repos.accounts.create({ site: 'example.com', username: 'me', password: 'S3cret-Value-123' });
+    deps.browser.pages['https://example.com/login'] = loginPage;
+    deps.browser.url = 'https://example.com/login';
+    deps.brain
+      .enqueueTools([
+        { name: 'fill_credentials', args: { account_id: acc.id, submit: false } },
+        { name: 'click', args: { index: 3 } },
+        { name: 'click', args: { index: 4 } },
+      ])
+      .enqueueTool('finish', { status: 'done', summary: 'signed in' });
+    await runLoop(deps, options());
+    expect(deps.browser.actions.filter((a) => a.action === 'click').map((a) => (a.args as { index: number }).index)).toEqual([3, 4]);
+    expect(stepText(1)).not.toContain('skipped');
+  });
+
+  it('when fill_credentials had to look at the page again, the rest of the step is skipped and the reason named', async () => {
+    const acc = await deps.repos.accounts.create({ site: 'example.com', username: 'me', password: 'S3cret-Value-123' });
+    deps.browser.pages['https://example.com/login'] = loginPage;
+    deps.browser.url = 'https://example.com/login';
+    deps.brain
+      .enqueueTools([
+        { name: 'wait', args: { seconds: 1 } },
+        { name: 'fill_credentials', args: { account_id: acc.id, submit: false } },
+        { name: 'click', args: { index: 4 } },
+      ])
+      .enqueueTool('finish', { status: 'done', summary: 'x' });
+    await runLoop(deps, options());
+    expect(stepText(1)).toContain('skipped: fill_credentials refreshed the element numbers');
+    expect(deps.browser.actions.some((a) => a.action === 'click')).toBe(false);
+  });
+});
+
 describe('selling', () => {
   it('save_landing_page and create_tracked_link work through the marketing service', async () => {
     const html = `<!doctype html><html><body><h1>Invoices in 2 minutes</h1>
@@ -210,28 +275,36 @@ describe('selling', () => {
   it('request_spend approves within the allowance and asks the owner above it', async () => {
     await deps.settings.update({ spendAllowanceUsd: 50 });
     deps.brain
-      .enqueueTool('request_spend', { amount_usd: 20, description: 'Boost the launch post' })
-      .enqueueTool('request_spend', { amount_usd: '40', description: 'Directory listing' })
+      .enqueueTool('request_spend', { amount_usd: 20, description: 'Boost the launch post', site: 'ads.example.com' })
+      .enqueueTool('request_spend', { amount_usd: '40', description: 'Directory listing', site: 'https://www.directory.test/checkout' })
       .enqueueTool('finish', { status: 'done', summary: 'ok' });
     const pending = runLoop(deps, options({ toolGroups: ['selling', 'control'] }));
     const help = await openHelp();
     expect(help).toMatchObject({ kind: 'payment', options: ['Approve', 'Decline'] });
     expect(help.title).toContain('$40');
+    expect(help.action).toEqual({ kind: 'purchase', site: 'directory.test', summary: 'buy for up to $40 on directory.test (one purchase)', amount: 40, currency: 'USD' });
     await deps.repos.help.resolve(help.id, 'Approve');
     const r = await pending;
     expect(r.outcome).toBe('done');
     expect(stepText(1)).toContain('Approved within the monthly allowance: $20');
     expect(stepText(1)).toContain('$30 of $50 left');
     expect(stepText(2)).toContain('The owner approved spending $40');
+    // Both purchases count against the month: the owner-approved one above the allowance too.
     const ledger = await deps.repos.kv.get<SpendLedger>(spendKey());
-    expect(ledger?.usd).toBe(20);
-    expect(ledger?.items).toHaveLength(1);
+    expect(ledger?.usd).toBe(60);
+    expect(ledger?.items).toMatchObject([
+      { amountUsd: 20, approvedBy: 'allowance', site: 'ads.example.com' },
+      { amountUsd: 40, approvedBy: 'owner', site: 'directory.test' },
+    ]);
     const state = await deps.repos.runs.getState<{ flags: Record<string, unknown> }>(r.run.id);
-    expect(state?.flags.spendApproved).toBe(true);
+    expect(state?.flags.grants).toMatchObject([
+      { kind: 'purchase', site: 'ads.example.com', amount: 20, usesLeft: 1 },
+      { kind: 'purchase', site: 'directory.test', amount: 40, usesLeft: 1, id: help.id },
+    ]);
   });
 
   it('request_spend reports a declined payment', async () => {
-    deps.brain.enqueueTool('request_spend', { amount_usd: 15, description: 'Premium plan' }).enqueueTool('finish', { status: 'done', summary: 'ok' });
+    deps.brain.enqueueTool('request_spend', { amount_usd: 15, description: 'Premium plan', site: 'tool.test' }).enqueueTool('finish', { status: 'done', summary: 'ok' });
     const pending = runLoop(deps, options({ toolGroups: ['selling', 'control'] }));
     await deps.repos.help.resolve((await openHelp()).id, 'Decline');
     await pending;
@@ -248,23 +321,71 @@ describe('guard', () => {
     ],
   };
 
-  it('blocks a "Post" click in supervised mode until the owner approves', async () => {
+  it('blocks a "Post" click in supervised mode until the owner approves that one post', async () => {
     await deps.settings.update({ autonomy: 'supervised' });
-    deps.browser.pages['https://forum.test/t/1'] = postPage;
+    deps.browser.pages['https://forum.test/t/1'] = { ...postPage, elements: [...postPage.elements, { tag: 'button', role: 'button', name: 'Sign up', attrs: {} }] };
     deps.browser.url = 'https://forum.test/t/1';
     deps.brain
       .enqueueTool('click', { index: 2 })
       .enqueueTool('ask_owner', { kind: 'approval', title: 'Post this reply?', detail: 'Text: "..."', wait_here: true })
+      .enqueueTool('ask_owner', { kind: 'approval', action: 'post', title: 'Post this reply?', detail: 'Text: "..."', wait_here: true })
+      .enqueueTool('click', { index: 3 })
+      .enqueueTool('click', { index: 2 })
       .enqueueTool('click', { index: 2 })
       .enqueueTool('finish', { status: 'done', summary: 'posted' });
     const pending = runLoop(deps, options());
-    await deps.repos.help.resolve((await openHelp()).id, 'Approve');
+    const help = await openHelp();
+    // What the owner approves is stored with the request, in structured form.
+    expect(help.action).toEqual({ kind: 'post', site: 'forum.test', summary: 'post or send on forum.test' });
+    await deps.repos.help.resolve(help.id, 'Approve');
     const r = await pending;
     expect(r.outcome).toBe('done');
     expect(stepText(1)).toContain('Blocked by the "supervised" autonomy setting');
-    expect(stepText(1)).toContain('ask_owner with kind "approval"');
-    expect(stepText(2)).toContain('Approval recorded');
-    expect(deps.browser.actions.filter((a) => a.action === 'click')).toHaveLength(1);
+    expect(stepText(1)).toContain('ask_owner with kind "approval", action "post" and site "forum.test"');
+    expect(stepText(2)).toContain('For kind "approval", say what the owner approves');
+    expect(stepText(3)).toContain('Approval recorded: you may now post or send on forum.test, once');
+    // The post approval does not cover a sign-up, and it covers one post only.
+    expect(stepText(4)).toContain('clicking "Sign up" creates an account');
+    expect(stepText(6)).toContain('clicking "Post" makes something visible to other people');
+    expect(deps.browser.actions.filter((a) => a.action === 'click').map((a) => (a.args as { index: number }).index)).toEqual([2]);
+    expect(await deps.repos.help.list({ status: 'all' })).toHaveLength(1);
+  });
+
+  it('a daily limit stops runaway posting, and an owner approval lifts it for the day', async () => {
+    deps.browser.pages['https://forum.test/t/1'] = postPage;
+    deps.browser.url = 'https://forum.test/t/1';
+    const day = `outbound:${new Date().toISOString().slice(0, 10)}`;
+    await deps.repos.kv.set(day, { total: MAX_POSTS_PER_SITE_PER_DAY - 1, hosts: { 'forum.test': MAX_POSTS_PER_SITE_PER_DAY - 1 }, lifts: {} });
+    deps.brain
+      .enqueueTool('click', { index: 2 })
+      .enqueueTool('click', { index: 2 })
+      .enqueueTool('ask_owner', { kind: 'approval', action: 'more_posts', title: 'Post more on the forum today?', detail: 'Three more answers.', wait_here: true })
+      .enqueueTool('click', { index: 2 })
+      .enqueueTool('finish', { status: 'done', summary: 'posted' });
+    const pending = runLoop(deps, options());
+    const help = await openHelp();
+    expect(help.action).toMatchObject({ kind: 'more_posts', site: 'forum.test', summary: `allow ${MAX_POSTS_PER_SITE_PER_DAY} more posts and messages on forum.test today` });
+    await deps.repos.help.resolve(help.id, 'Approve');
+    await pending;
+    expect(stepText(2)).toContain(`Daily limit reached: ${MAX_POSTS_PER_SITE_PER_DAY} posts and messages on forum.test today`);
+    expect(deps.browser.actions.filter((a) => a.action === 'click')).toHaveLength(2);
+    expect(await deps.repos.kv.get(day)).toMatchObject({ total: MAX_POSTS_PER_SITE_PER_DAY + 1, hosts: { 'forum.test': MAX_POSTS_PER_SITE_PER_DAY + 1 } });
+    expect(await deps.repos.kv.get(`outbound:known:${campaign.id}`)).toEqual(['forum.test']);
+  });
+
+  it('a coordinate click after another page action in the same step is skipped', async () => {
+    await deps.settings.update({ autonomy: 'supervised' });
+    deps.browser.pages['https://forum.test/t/1'] = postPage;
+    deps.browser.url = 'https://forum.test/t/1';
+    deps.brain
+      .enqueueTools([
+        { name: 'scroll', args: { direction: 'down' } },
+        { name: 'click', args: { x: 640, y: 400 } },
+      ])
+      .enqueueTool('finish', { status: 'done', summary: 'ok' });
+    await runLoop(deps, options());
+    expect(stepText(1)).toContain('a click by coordinates must be the first page action of a step');
+    expect(deps.browser.actions.some((a) => a.action === 'click')).toBe(false);
   });
 
   it('allows the same click in full mode and blocks purchases without request_spend', async () => {

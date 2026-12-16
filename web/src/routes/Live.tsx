@@ -1,4 +1,4 @@
-import { Hand, Keyboard, Maximize2, MonitorPlay, ZoomOut } from 'lucide-react';
+import { Hand, Keyboard, Maximize2, MonitorPlay, WifiOff, ZoomOut } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { BrowserControl } from '../../../shared/types';
@@ -25,6 +25,12 @@ export function LivePage() {
   const stream = useLiveStream();
   const browser = useLive((s) => s.browser);
   const driving = browser?.control === 'human';
+  // Input travels over the live socket: without it, taking control, typing and navigating cannot work.
+  const connected = stream.state === 'open';
+  const offlineReason =
+    stream.state === 'connecting'
+      ? 'Connecting to the browser. The controls switch on once the picture is live.'
+      : 'Reconnecting to the browser. Taking control, typing and navigation come back with the connection.';
   const isTouch = useIsTouch();
   const [zoom, setZoom] = useState<Zoom>(NO_ZOOM);
   const [kbOpen, setKbOpen] = useState(false);
@@ -67,9 +73,9 @@ export function LivePage() {
   };
 
   useEffect(() => {
-    if (driving && !isTouch) surfaceRef.current?.focus({ preventScroll: true });
-    if (!driving) keyboard.current?.close();
-  }, [driving, isTouch]);
+    if (driving && connected && !isTouch) surfaceRef.current?.focus({ preventScroll: true });
+    if (!driving || !connected) keyboard.current?.close();
+  }, [driving, connected, isTouch]);
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === frameRef.current && frameRef.current !== null);
@@ -107,6 +113,7 @@ export function LivePage() {
               help={help}
               busy={resolving}
               onOpenPage={help.url && hostOf(help.url) !== hostOf(browser?.url) ? () => void openHelpPage(help.url ?? '') : null}
+              offline={!connected}
               onDone={() => void finishHelp()}
             />
           ) : null}
@@ -114,13 +121,13 @@ export function LivePage() {
       ) : null}
 
       <div className="px-2 sm:px-0">
-        <LiveToolbar browser={browser} driving={driving} send={stream.send} />
+        <LiveToolbar browser={browser} driving={driving} connected={connected} send={stream.send} />
       </div>
 
       <LiveStage
         stream={stream}
         browser={browser}
-        driving={driving}
+        driving={driving && connected}
         zoom={zoom}
         setZoom={setZoom}
         surfaceRef={surfaceRef}
@@ -128,7 +135,7 @@ export function LivePage() {
         fullscreen={fullscreen}
         keepFocusElsewhere={kbOpen}
       >
-        {isTouch && driving ? (
+        {isTouch && driving && connected ? (
           <SoftKeyboardInput ref={keyboard} send={stream.send} onOpenChange={setKbOpen} onComposing={setComposing} />
         ) : null}
       </LiveStage>
@@ -144,6 +151,8 @@ export function LivePage() {
               variant="primary"
               icon={Hand}
               loading={control.busy}
+              disabled={!connected}
+              aria-describedby={connected ? undefined : 'live-offline'}
               onClick={() => void control.run('human')}
               className="flex-1 sm:flex-none"
             >
@@ -156,6 +165,8 @@ export function LivePage() {
               variant="secondary"
               label={kbOpen ? 'Hide keyboard' : 'Show keyboard'}
               pressed={kbOpen}
+              disabled={!connected}
+              aria-describedby={connected ? undefined : 'live-offline'}
               onClick={() => (kbOpen ? keyboard.current?.close() : keyboard.current?.open())}
             />
           ) : null}
@@ -169,7 +180,13 @@ export function LivePage() {
             />
           ) : null}
         </div>
-        {isTouch && driving ? <SpecialKeysRow send={stream.send} docked={kbOpen} composing={composing} /> : null}
+        {!connected ? (
+          <p id="live-offline" role="status" className="flex items-start gap-1.5 text-sm text-ink-2">
+            <WifiOff className="mt-0.5 size-4 shrink-0 text-ink-3" aria-hidden />
+            <span>{offlineReason}</span>
+          </p>
+        ) : null}
+        {isTouch && driving && connected ? <SpecialKeysRow send={stream.send} docked={kbOpen} composing={composing} /> : null}
         <StepNote />
         {driving && !isTouch ? (
           <p className="text-xs text-ink-3">

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppSettings, Campaign, Memory, ProductBrief, RunKind } from '../shared/types';
 import { DEFAULT_SETTINGS } from '../server/settings';
 import { stableBlocks, redactArgs, volatileText, deriveNote } from '../server/agent/context';
-import { checkGuard, classifyClick } from '../server/agent/guard';
+import type { OutboundView } from '../server/agent/grants';
+import { checkGuard, classifyClick, guardAction } from '../server/agent/guard';
 import { playbookDigest, runLoop } from '../server/agent/loop';
 import { buildSystemPrompt } from '../server/agent/prompts';
 import { findLoginFields, generatePassword } from '../server/agent/tools/accounts';
@@ -252,57 +253,121 @@ describe('guard', () => {
     expect(classifyClick('Read more')).toBeNull();
   });
 
-  it('applies the autonomy modes and approvals', () => {
+  const grant = (kind: string, site = 'x.test', extra: Record<string, unknown> = {}) => ({
+    id: `g-${kind}-${site}`, kind, site, usesLeft: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), summary: `${kind} on ${site}`, ...extra,
+  });
+  const known = (...hosts: string[]): OutboundView => ({ known: hosts, day: { total: 0, hosts: {}, lifts: {} } });
+
+  it('applies the autonomy modes, and an approval only to its own kind of action on its own site', () => {
     const s = snap([el(1, 'Reply'), el(2, 'Sign up'), el(3, 'Buy now'), el(4, '', { tag: 'input', attrs: { type: 'submit' } })]);
-    const check = (autonomy: AppSettings['autonomy'], index: number, flags: Record<string, unknown> = {}, step = 5) =>
-      checkGuard({ tool: 'click', args: { index }, snapshot: s, autonomy, state: state(flags), step });
+    const check = (autonomy: AppSettings['autonomy'], index: number, grants: unknown[] = [], outbound: OutboundView | null = null) =>
+      checkGuard({ tool: 'click', args: { index }, snapshot: s, autonomy, state: state({ grants }), step: 5, outbound });
     expect(check('full', 1)).toBeNull();
     expect(check('full', 2)).toBeNull();
     expect(check('full', 3)?.text).toContain('request_spend');
-    expect(check('full', 3, { spendApproved: true })).toBeNull();
-    expect(check('balanced', 1)).toBeNull();
-    expect(check('balanced', 2)?.text).toContain('ask_owner with kind "approval"');
-    expect(check('balanced', 3, { spendApproved: true })?.text).toContain('ask_owner');
-    expect(check('balanced', 3, { spendApproved: true, approvedAtStep: 2 })).toBeNull();
+    expect(check('full', 3, [grant('purchase', 'x.test', { amount: 50, currency: 'USD' })])).toBeNull();
+    expect(check('full', 3, [grant('purchase', 'other.test', { amount: 50, currency: 'USD' })])?.text).toContain('yours is for other.test');
+    // Balanced: the first post on a site needs approval; once the site is known, posts there do not.
+    expect(check('balanced', 1)?.text).toContain('first post or message on x.test');
+    expect(check('balanced', 1, [], known('x.test'))).toBeNull();
+    expect(check('balanced', 1, [grant('post', 'other.test')])?.ok).toBe(false);
+    expect(check('balanced', 1, [grant('post')])).toBeNull();
+    expect(check('balanced', 2, [], known('x.test'))?.text).toContain('action "signup" and site "x.test"');
+    expect(check('balanced', 2, [grant('post')], known('x.test'))?.ok).toBe(false);
+    expect(check('balanced', 2, [grant('signup')])).toBeNull();
+    expect(check('balanced', 3, [grant('post'), grant('signup')])?.text).toContain('request_spend');
+    // Supervised: every publishing click needs a matching, unused, unexpired grant.
     expect(check('supervised', 1)?.ok).toBe(false);
     expect(check('supervised', 4)?.text).toContain('"Submit"');
-    expect(check('supervised', 1, { approvedAtStep: 1 }, 13)).toBeNull();
-    expect(check('supervised', 1, { approvedAtStep: 1 }, 14)?.ok).toBe(false);
+    expect(check('supervised', 1, [grant('post')])).toBeNull();
+    expect(check('supervised', 1, [grant('post', 'other.test')])?.ok).toBe(false);
+    expect(check('supervised', 1, [grant('signup')])?.ok).toBe(false);
+    expect(check('supervised', 1, [grant('post', 'x.test', { usesLeft: 0 })])?.ok).toBe(false);
+    expect(check('supervised', 1, [grant('post', 'x.test', { expiresAt: new Date(Date.now() - 1000).toISOString() })])?.ok).toBe(false);
+    expect(check('supervised', 1, [], known('x.test'))?.ok).toBe(false);
     // Coordinate clicks resolve to the nearest element.
     expect(checkGuard({ tool: 'click', args: { x: 104, y: 42 }, snapshot: s, autonomy: 'supervised', state: state(), step: 1 })?.ok).toBe(false);
-    expect(checkGuard({ tool: 'save_landing_page', args: { publish: true }, snapshot: null, autonomy: 'supervised', state: state(), step: 1 })?.ok).toBe(false);
+    expect(checkGuard({ tool: 'save_landing_page', args: { publish: true, slug: 'free-audit' }, snapshot: null, autonomy: 'supervised', state: state(), step: 1 })?.text).toContain(
+      'action "publish_page" and site "free-audit"',
+    );
+    expect(checkGuard({ tool: 'save_landing_page', args: { publish: true, slug: 'free-audit' }, snapshot: null, autonomy: 'supervised', state: state({ grants: [grant('publish_page', 'free-audit')] }), step: 1 })).toBeNull();
+    expect(checkGuard({ tool: 'save_landing_page', args: { publish: true, slug: 'pricing' }, snapshot: null, autonomy: 'supervised', state: state({ grants: [grant('publish_page', 'free-audit')] }), step: 1 })?.ok).toBe(false);
+    expect(checkGuard({ tool: 'save_landing_page', args: { publish: true, slug: 'free-audit' }, snapshot: null, autonomy: 'supervised', state: state({ grants: [grant('post', 'x.test')] }), step: 1 })?.ok).toBe(false);
     expect(checkGuard({ tool: 'save_landing_page', args: { publish: false }, snapshot: null, autonomy: 'supervised', state: state(), step: 1 })).toBeNull();
   });
 
-  it('gates keyboard submits in supervised mode, except in search fields and text areas', () => {
+  it('treats a link to another address as navigation, and a link that runs a script like a button', () => {
+    const s = snap([
+      el(1, 'Reply', { tag: 'a', role: 'link', attrs: { href: 'https://x.test/thread/1/reply' } }),
+      el(2, 'Reply', { tag: 'a', role: 'link', attrs: { href: 'https://x.test/#' } }),
+      el(3, 'Sign up', { tag: 'a', role: 'link', attrs: { href: 'https://x.test/signup' } }),
+    ]);
+    const check = (index: number) => checkGuard({ tool: 'click', args: { index }, snapshot: s, autonomy: 'supervised', state: state(), step: 1 });
+    expect(check(1)).toBeNull();
+    expect(check(2)?.ok).toBe(false);
+    expect(check(3)).toBeNull();
+  });
+
+  it('tells the executor which grant an allowed action uses up and which site it posts on', () => {
+    const s = snap([el(1, 'Reply')]);
+    const v = (autonomy: AppSettings['autonomy'], grants: unknown[], outbound: OutboundView | null = null) =>
+      guardAction({ tool: 'click', args: { index: 1 }, snapshot: s, autonomy, state: state({ grants }), outbound });
+    expect(v('supervised', [grant('post')])).toMatchObject({ refusal: null, useGrant: 'g-post-x.test', publishOn: 'x.test' });
+    expect(v('balanced', [grant('post')], known('x.test'))).toEqual({ refusal: null, publishOn: 'x.test' });
+    expect(v('full', [grant('post')])).toEqual({ refusal: null, publishOn: 'x.test' });
+  });
+
+  it('gates keyboard submits, also in text areas that send on Enter, except in search and password fields', () => {
     const s = snap([
       el(1, 'Message', { tag: 'input', role: 'textbox', attrs: { type: 'text' } }),
       el(2, 'Search the forum', { tag: 'input', role: 'textbox', attrs: { type: 'text' } }),
       el(3, 'New post', { tag: 'textarea', role: 'textbox' }),
       el(4, 'Query', { tag: 'input', role: 'searchbox', attrs: { type: 'search' } }),
+      el(5, 'Write a message…', { tag: 'div', role: 'textbox', attrs: { contenteditable: 'true' } }),
     ]);
-    const check = (tool: string, args: Record<string, unknown>, autonomy: AppSettings['autonomy'] = 'supervised', flags: Record<string, unknown> = {}) =>
-      checkGuard({ tool, args, snapshot: s, autonomy, state: state(flags), step: 3 });
+    const check = (tool: string, args: Record<string, unknown>, autonomy: AppSettings['autonomy'] = 'supervised', grants: unknown[] = [], focused: PageElement | null = null, outbound: OutboundView | null = null) =>
+      checkGuard({ tool, args, snapshot: s, autonomy, state: state({ grants }), step: 3, focused, outbound });
     expect(check('type', { index: 1, text: 'hi', enter: true })?.text).toContain('pressing Enter here can submit a form');
     expect(check('type', { index: 1, text: 'hi' })).toBeNull();
     expect(check('type', { index: 2, text: 'invoices', enter: true })).toBeNull();
-    expect(check('type', { index: 3, text: 'hi', enter: true })).toBeNull();
+    expect(check('type', { index: 3, text: 'hi', enter: true })?.ok).toBe(false);
+    expect(check('type', { index: 5, text: 'hi', enter: true })?.ok).toBe(false);
     expect(check('type', { index: 4, text: 'hi', enter: true })).toBeNull();
     expect(check('press', { keys: 'Enter' })?.ok).toBe(false);
     expect(check('press', { keys: 'Control+Enter' })?.ok).toBe(false);
+    expect(check('press', { keys: 'NumpadEnter' })?.ok).toBe(false);
+    // Space clicks a focused button.
+    expect(check('press', { keys: 'Space' })?.ok).toBe(false);
     expect(check('press', { keys: 'Tab' })).toBeNull();
-    expect(check('press', { keys: 'Enter' }, 'supervised', { approvedAtStep: 2 })).toBeNull();
-    expect(check('type', { index: 1, text: 'hi', enter: true }, 'balanced')).toBeNull();
+    // Enter right after typing into a search field searches.
+    expect(check('press', { keys: 'Enter' }, 'supervised', [], s.elements[3]!)).toBeNull();
+    expect(check('press', { keys: 'Enter' }, 'supervised', [], s.elements[2]!)?.ok).toBe(false);
+    expect(check('press', { keys: 'Enter' }, 'supervised', [grant('post')])).toBeNull();
+    expect(check('press', { keys: 'Enter' }, 'supervised', [grant('post', 'other.test')])?.ok).toBe(false);
+    // Balanced: Enter counts as the first post on a new site; on a known site it may send.
+    expect(check('type', { index: 3, text: 'hi', enter: true }, 'balanced')?.text).toContain('Blocked by the "balanced" autonomy setting: pressing Enter here can post or send on x.test');
+    expect(check('type', { index: 3, text: 'hi', enter: true }, 'balanced', [], null, known('x.test'))).toBeNull();
     expect(check('press', { keys: 'Enter' }, 'full')).toBeNull();
   });
 
-  it('gates public files in supervised mode until the owner approves', () => {
-    const check = (args: Record<string, unknown>, autonomy: AppSettings['autonomy'] = 'supervised', flags: Record<string, unknown> = {}) =>
-      checkGuard({ tool: 'save_file', args: { name: 'a.md', content: 'x', ...args }, snapshot: null, autonomy, state: state(flags), step: 3 });
+  it('gates auto-submitting dropdowns like the button their option stands for', () => {
+    const s = snap([el(1, 'Action', { tag: 'select', role: 'combobox' })]);
+    const check = (option: string, autonomy: AppSettings['autonomy'] = 'supervised', grants: unknown[] = []) =>
+      checkGuard({ tool: 'select', args: { index: 1, option }, snapshot: s, autonomy, state: state({ grants }), step: 2 });
+    expect(check('Publish now')?.text).toContain('choosing "Publish now" makes something visible to other people');
+    expect(check('Publish now', 'supervised', [grant('post')])).toBeNull();
+    expect(check('Germany')).toBeNull();
+    expect(check('Buy 1000 credits ($99)', 'full')?.text).toContain('looks like a purchase');
+  });
+
+  it('gates public files in supervised mode until the owner approves that file', () => {
+    const check = (args: Record<string, unknown>, autonomy: AppSettings['autonomy'] = 'supervised', grants: unknown[] = []) =>
+      checkGuard({ tool: 'save_file', args: { name: 'a.md', content: 'x', ...args }, snapshot: null, autonomy, state: state({ grants }), step: 3 });
     expect(check({ public: true })?.text).toContain('public=true gives the file a URL anyone can open');
     expect(check({ public: false })).toBeNull();
     expect(check({})).toBeNull();
-    expect(check({ public: true }, 'supervised', { approvedAtStep: 1 })).toBeNull();
+    expect(check({ public: true }, 'supervised', [grant('public_file', 'a.md')])).toBeNull();
+    expect(check({ public: true }, 'supervised', [grant('public_file', 'b.md')])?.ok).toBe(false);
     expect(check({ public: true }, 'balanced')).toBeNull();
   });
 });
@@ -408,20 +473,52 @@ describe('approvals carried over from an earlier attempt', () => {
     await deps.close();
   });
 
-  it('a resolved approval of the same task unblocks the guarded click in the next run', async () => {
+  it('a resolved approval of the same task carries over as that one grant: one post on that site, nothing else', async () => {
     await deps.settings.update({ autonomy: 'supervised' });
     const campaign = await deps.repos.campaigns.create({ name: 'Acme', status: 'active' });
     const task = await deps.repos.tasks.create({ campaignId: campaign.id, title: 'Reply in the forum' });
-    const help = await deps.repos.help.create({ campaignId: campaign.id, taskId: task.id, kind: 'approval', title: 'Post the reply?', options: ['Approve', 'Decline'] });
+    const help = await deps.repos.help.create({
+      campaignId: campaign.id, taskId: task.id, kind: 'approval', title: 'Post the reply?', options: ['Approve', 'Decline'],
+      action: { kind: 'post', site: 'forum.test', summary: 'post or send on forum.test' },
+    });
     await deps.repos.help.resolve(help.id, 'Approve');
+    deps.browser.pages['https://forum.test/'] = {
+      title: 'Forum',
+      elements: [{ tag: 'button', role: 'button', name: 'Post', attrs: {} }, { tag: 'button', role: 'button', name: 'Sign up', attrs: {} }],
+    };
+    deps.browser.url = 'https://forum.test/';
+    const options = { campaign, task, kind: 'task' as const, title: 't', objective: 'o', toolGroups: ['browser', 'control'] as ToolGroup[], maxSteps: 5, signal: new AbortController().signal };
+    deps.brain
+      .enqueueTool('click', { index: 2 })
+      .enqueueTool('click', { index: 1 })
+      .enqueueTool('click', { index: 1 })
+      .enqueueTool('finish', { status: 'blocked', summary: 'needs another approval' });
+    await runLoop(deps, options);
+    const clicks = () => deps.browser.actions.filter((a) => a.action === 'click').map((a) => (a.args as { index: number }).index);
+    // The sign-up is not covered; the post goes through once; the second post needs a new approval.
+    expect(clicks()).toEqual([1]);
+    const first = deps.brain.calls[0]!.req.parts[0];
+    expect(first?.type === 'text' && first.text).toContain('The owner approved for this task and it is not used yet: post or send on forum.test');
+    // The next run of the task starts without it: the grant was used up.
+    deps.brain.enqueueTool('click', { index: 1 }).enqueueTool('finish', { status: 'blocked', summary: 'x' });
+    await runLoop(deps, options);
+    expect(clicks()).toEqual([1]);
+  });
+
+  it('an approval without a structured action (or of another task) unlocks nothing', async () => {
+    await deps.settings.update({ autonomy: 'supervised' });
+    const campaign = await deps.repos.campaigns.create({ name: 'Acme', status: 'active' });
+    const task = await deps.repos.tasks.create({ campaignId: campaign.id, title: 'Reply in the forum' });
+    const other = await deps.repos.tasks.create({ campaignId: campaign.id, title: 'Other' });
+    const legacy = await deps.repos.help.create({ campaignId: campaign.id, taskId: task.id, kind: 'approval', title: 'May I publish the draft page?', options: ['Approve', 'Decline'] });
+    await deps.repos.help.resolve(legacy.id, 'Approve');
+    const elsewhere = await deps.repos.help.create({ campaignId: campaign.id, taskId: other.id, kind: 'approval', title: 'Post?', action: { kind: 'post', site: 'forum.test', summary: 'post or send on forum.test' } });
+    await deps.repos.help.resolve(elsewhere.id, 'Approve');
     deps.browser.pages['https://forum.test/'] = { title: 'Forum', elements: [{ tag: 'button', role: 'button', name: 'Post', attrs: {} }] };
     deps.browser.url = 'https://forum.test/';
-    deps.brain.enqueueTool('click', { index: 1 }).enqueueTool('finish', { status: 'done', summary: 'posted' });
-    const r = await runLoop(deps, { campaign, task, kind: 'task', title: 't', objective: 'o', toolGroups: ['browser', 'control'], maxSteps: 5, signal: new AbortController().signal });
-    expect(r.outcome).toBe('done');
-    expect(deps.browser.actions.filter((a) => a.action === 'click')).toHaveLength(1);
-    const first = deps.brain.calls[0]!.req.parts[0];
-    expect(first?.type === 'text' && first.text).toContain('The owner already approved for this task');
+    deps.brain.enqueueTool('click', { index: 1 }).enqueueTool('finish', { status: 'blocked', summary: 'x' });
+    await runLoop(deps, { campaign, task, kind: 'task', title: 't', objective: 'o', toolGroups: ['browser', 'control'], maxSteps: 5, signal: new AbortController().signal });
+    expect(deps.browser.actions.filter((a) => a.action === 'click')).toHaveLength(0);
   });
 });
 

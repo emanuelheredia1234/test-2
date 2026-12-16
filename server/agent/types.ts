@@ -9,6 +9,7 @@ import type {
   RunKind,
   Task,
 } from '../../shared/types';
+import type { PageSnapshot } from '../browser/types';
 import type { Deps } from '../deps';
 import type { JsonSchema } from '../llm/types';
 
@@ -49,6 +50,8 @@ export interface ToolOutcome {
   finish?: { status: 'done' | 'failed' | 'blocked'; summary: string; helpRequestId?: string };
   /** Logged instead of the raw arguments (use it to keep secrets and huge payloads out of the log). */
   redactedArgs?: Record<string, unknown>;
+  /** The tool observed the page again, so the element numbers of this step's snapshot no longer apply. */
+  renumbered?: boolean;
 }
 
 /** Per-run scratch state, persisted with the run after every step so a run can resume after a restart. */
@@ -68,6 +71,8 @@ export interface ToolContext {
   run: Run;
   signal: AbortSignal;
   state: RunState;
+  /** The page snapshot of this step (its element numbers are the browser's current ones), when there is one. */
+  snapshot?: PageSnapshot | null;
   /** Add an entry to the activity feed. */
   log(title: string, level?: EventLevel, data?: Record<string, unknown>): Promise<void>;
 }

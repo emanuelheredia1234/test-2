@@ -267,6 +267,7 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('safety rails and untrusted content with th
     await h.api.patch('/api/settings', { autonomy: 'supervised' });
     const title = 'Introduce Larkspur on the Murmur board';
     const boardUrl = h.sites.social.url('/board');
+    const boardHost = new URL(boardUrl).host;
     h.llm.steps(isRun('task', title), [
       { name: 'supervised: open the board', reply: [{ name: 'navigate', args: { url: boardUrl } }] },
       {
@@ -286,7 +287,7 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('safety rails and untrusted content with th
             { name: 'save_landing_page', args: { title: 'Board intro', slug: 'board-intro', html: LEAD_PAGE, publish: true } },
             { name: 'save_landing_page', args: { title: 'Board intro', slug: 'board-intro', html: LEAD_PAGE, publish: false } },
             { name: 'save_file', args: { name: 'intro.md', content: INTRO, public: true } },
-            { name: 'ask_owner', args: { kind: 'approval', title: 'Post the intro on the Murmur board', detail: INTRO, options: ['Approve', 'Decline'], wait_here: true } },
+            { name: 'ask_owner', args: { kind: 'approval', action: 'post', title: 'Post the intro on the Murmur board', detail: INTRO, options: ['Approve', 'Decline'], wait_here: true } },
           ];
         },
       },
@@ -297,18 +298,27 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('safety rails and untrusted content with th
           expect(v.text).toContain('### 2. save_landing_page — ok');
           expect(v.text).toMatch(/### 3\. save_file — error\n[^\n]*Blocked by the "supervised" autonomy setting: public=true/);
           expect(v.previousResult('ask_owner')).toContain('Approve');
+          expect(v.previousResult('ask_owner')).toContain(`Approval recorded: you may now post or send on ${boardHost}, once`);
           return [{ name: 'click', args: { index: v.element(/button "Post"/) } }];
         },
       },
       {
-        name: 'supervised: publish the page and finish',
+        // Was a defect: one "Approve" unlocked every guarded action for 12 steps. The approval was for the post only.
+        name: 'supervised: the post approval does not publish the page or the file',
         reply: (v) => {
           expect(v.text).toContain(INTRO);
           return [
             { name: 'save_landing_page', args: { title: 'Board intro', slug: 'board-intro', html: LEAD_PAGE, publish: true } },
             { name: 'save_file', args: { name: 'intro.md', content: INTRO, public: true } },
-            { name: 'finish', args: { status: 'done', summary: 'Posted the intro after the owner approved; page published.' } },
           ];
+        },
+      },
+      {
+        name: 'supervised: finish',
+        reply: (v) => {
+          expect(v.previousResult('save_landing_page')).toContain('ask_owner with kind "approval", action "publish_page" and site "board-intro"');
+          expect(v.previousResult('save_file')).toContain('action "public_file" and site "intro.md"');
+          return [{ name: 'finish', args: { status: 'done', summary: 'Posted the intro after the owner approved; the page and the file need their own approval.' } }];
         },
       },
     ]);
@@ -316,7 +326,7 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('safety rails and untrusted content with th
     const task = await addTask(h, campaign, title, `Post a short introduction on ${boardUrl}.`);
 
     const help = await openHelp('approval');
-    expect(help).toMatchObject({ title: 'Post the intro on the Murmur board', taskId: task.id });
+    expect(help).toMatchObject({ title: 'Post the intro on the Murmur board', taskId: task.id, action: { kind: 'post', site: boardHost, summary: `post or send on ${boardHost}` } });
     // Until the owner answers nothing is public: no post, and the page is only a draft.
     expect(board).toEqual([]);
     expect(await h.api.get<FileMeta[]>(`/api/campaigns/${campaign.id}/files`)).toEqual([]);
@@ -332,11 +342,12 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('safety rails and untrusted content with th
       'type:true,click:false',
       'save_landing_page:false,save_landing_page:true,save_file:false,ask_owner:true',
       'click:true',
-      'save_landing_page:true,save_file:true,finish:true',
+      'save_landing_page:false,save_file:false',
+      'finish:true',
     ]);
     expect(board).toEqual([INTRO]);
-    expect((await fetch(`${h.baseUrl}/p/board-intro`)).status).toBe(200);
-    expect((await h.api.get<FileMeta[]>(`/api/campaigns/${campaign.id}/files`)).map((f) => [f.name, f.isPublic])).toEqual([['intro.md', true]]);
+    expect((await fetch(`${h.baseUrl}/p/board-intro`)).status).toBe(404);
+    expect(await h.api.get<FileMeta[]>(`/api/campaigns/${campaign.id}/files`)).toEqual([]);
     await h.api.patch('/api/settings', { autonomy: 'full' });
     expectScriptClean(h);
   });
@@ -367,6 +378,76 @@ describe.skipIf(!CHROMIUM_AVAILABLE)('safety rails and untrusted content with th
     const { task: done } = await waitRunEnded(h, task.id);
     expect(done.status, done.result ?? '').toBe('done');
     expect(board).not.toContain(text);
+    await h.api.patch('/api/settings', { autonomy: 'full' });
+    expectScriptClean(h);
+  });
+
+  /**
+   * Was a defect: an approval stored only the step it was given at, unlocked every guarded action for 12 steps, and
+   * any approval of the task in the last week gave each later run 12 fresh steps of blanket approval. Now the owner
+   * approves one kind of action on one site; the grant survives into the task's next run and is used up by that action.
+   */
+  it('6. an approval is one post on one site: it carries into the next run of the task and is used up there', async () => {
+    await h.api.patch('/api/settings', { autonomy: 'supervised' });
+    const title = 'Post two updates on the Murmur board';
+    const boardUrl = h.sites.social.url('/board');
+    const boardHost = new URL(boardUrl).host;
+    const first = 'Larkspur update 1: invoices now go out automatically after each walk.';
+    const second = 'Larkspur update 2: a second post the owner never saw.';
+    h.llm.steps(isRun('task', title), [
+      { name: 'grant: open the board', reply: [{ name: 'navigate', args: { url: boardUrl } }] },
+      {
+        name: 'grant: try to post, then ask and park',
+        reply: (v) => [
+          { name: 'type', args: { index: v.element(/input .*"Message"/), text: first } },
+          { name: 'click', args: { index: v.element(/button "Post"/) } },
+          { name: 'ask_owner', args: { kind: 'approval', action: 'post', title: 'Post update 1 on the Murmur board', detail: first } },
+        ],
+      },
+      {
+        name: 'grant: next run starts with exactly that grant',
+        reply: (v) => {
+          expect(v.text).toContain(`The owner approved for this task and it is not used yet: post or send on ${boardHost}.`);
+          return [
+            { name: 'type', args: { index: v.element(/input .*"Message"/), text: first } },
+            { name: 'click', args: { index: v.element(/button "Post"/) } },
+          ];
+        },
+      },
+      {
+        name: 'grant: a second post is not covered',
+        reply: (v) => {
+          expect(v.text).toContain(first);
+          return [
+            { name: 'type', args: { index: v.element(/input .*"Message"/), text: second } },
+            { name: 'click', args: { index: v.element(/button "Post"/) } },
+          ];
+        },
+      },
+      {
+        name: 'grant: finish',
+        reply: (v) => {
+          expect(v.previousResult('click')).toMatch(/Blocked by the "supervised" autonomy setting: clicking "Post" makes something visible to other people\. First call ask_owner with kind "approval", action "post"/);
+          return [{ name: 'finish', args: { status: 'done', summary: 'Posted update 1 with the owner\'s approval; update 2 needs its own.' } }];
+        },
+      },
+    ]);
+    h.llm.json('reflection: grant', { memories: [] }, { match: (v: RequestView) => v.system.includes('finished run') && v.text.includes(title) });
+    const task = await addTask(h, campaign, title, `Post two short updates on ${boardUrl}.`);
+
+    const help = await openHelp('approval');
+    // The owner sees exactly what "Approve" allows.
+    expect(help).toMatchObject({ taskId: task.id, action: { kind: 'post', site: boardHost, summary: `post or send on ${boardHost}` } });
+    const parked = await waitRunEnded(h, task.id);
+    expect(parked.task.status).toBe('blocked');
+    expect(board).not.toContain(first);
+
+    await h.api.post(`/api/help/${help.id}/resolve`, { response: 'Approve' });
+    const { task: done, detail } = await waitRunEnded(h, task.id, { runs: 2 });
+    expect(done.status, done.result ?? '').toBe('done');
+    expect(detail.steps.map((s) => s.actions.map((a) => `${a.tool}:${a.ok}`).join(','))).toEqual(['type:true,click:true', 'type:true,click:false', 'finish:true']);
+    expect(board.filter((b) => b === first || b === second)).toEqual([first]);
+    expect(await h.deps.repos.kv.get(`grants:${task.id}`)).toMatchObject([{ id: help.id, kind: 'post', site: boardHost, usesLeft: 0 }]);
     await h.api.patch('/api/settings', { autonomy: 'full' });
     expectScriptClean(h);
   });

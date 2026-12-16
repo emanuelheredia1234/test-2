@@ -245,16 +245,22 @@ const updateStrategy = defineTool<{ strategy: string }>({
   },
 });
 
-const requestSpendTool = defineTool<{ amount_usd: number; description: string }>({
+const requestSpendTool = defineTool<{ amount_usd: number; description: string; site?: string; price?: number; currency?: string }>({
   name: 'request_spend',
   group: 'selling',
   description:
-    "Get permission to spend money (ads, paid listings, tools, any purchase) BEFORE buying. Within the owner's monthly spend allowance it is approved immediately and recorded; above it the owner is asked to approve and this run waits up to 10 minutes. Purchase buttons stay blocked until a spend was approved in this run. Never enter card details yourself.",
+    "Get permission to spend money (ads, paid listings, tools, any purchase) BEFORE buying. In full autonomy a purchase within the owner's monthly spend allowance is approved immediately; otherwise the owner is asked and this run waits up to 10 minutes. An approval covers ONE purchase on the vendor's site, up to the amount: purchase buttons elsewhere, a second purchase, or a button or total that shows a higher price stay blocked. Every approved spend is recorded against the allowance. Never enter card details yourself.",
   parameters: params(
-    { amount_usd: num('Total amount in USD, including tax and fees.'), description: str('What you will buy, from whom, and why it is worth it.') },
+    {
+      amount_usd: num('Total amount in USD, including tax and fees.'),
+      description: str('What you will buy, from whom, and why it is worth it.'),
+      site: str("Host name of the vendor where you will pay, e.g. \"ads.example.com\". Default: the current page's site."),
+      price: num('Only when the vendor charges in another currency: the total in that currency as the page shows it.'),
+      currency: str('Only with price: the three-letter currency code, e.g. "EUR".'),
+    },
     ['amount_usd', 'description'],
   ),
-  run: (args, ctx) => requestSpend(ctx, args.amount_usd, args.description),
+  run: (args, ctx) => requestSpend(ctx, { amountUsd: args.amount_usd, description: args.description, site: args.site, price: args.price, currency: args.currency }),
 });
 
 export const SELLING_TOOLS: AgentTool[] = [

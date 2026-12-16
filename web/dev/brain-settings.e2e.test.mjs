@@ -177,6 +177,46 @@ describe('Settings', () => {
     await until(() => !mock.state.keys.anthropic);
   });
 
+  it('shows the automatic model from the server order and spend per model from the usage records', async () => {
+    await open(DESKTOP);
+    await section('ai', 'AI and spend');
+    // Anthropic and Google have keys: Anthropic comes first for the agent, Google for research and images.
+    await until(async () => (await page.locator('#model-agent option').first().innerText()) === 'Automatic: Claude Sonnet');
+    expect(await page.locator('#model-research option').first().innerText()).toBe('Automatic: Gemini Pro');
+    expect(await page.locator('#model-image option').first().innerText()).toMatch(/^Automatic: Gemini.*Image/i);
+    const byModel = page.getByRole('list', { name: 'Spend by model' });
+    await byModel.waitFor();
+    const rows = await byModel.getByRole('listitem').allInnerTexts();
+    expect(rows[0]).toMatch(/Claude Sonnet[\s\S]*\$2\.\d\d · \d+ calls[\s\S]*Agent and fast helper/);
+    expect(rows.some((r) => /Gemini Flash[\s\S]*Fast helper/.test(r))).toBe(true);
+    await page.getByText(/over \d+ AI calls\./).waitFor();
+    await page.getByRole('heading', { name: 'By model · last 30 days' }).waitFor();
+  });
+
+  it('sends a test notification to the saved webhook and shows the answer', async () => {
+    await open(PHONE);
+    await section('notifications', 'Notifications');
+    const test = page.getByRole('button', { name: 'Send a test' });
+    expect(await test.isDisabled()).toBe(true);
+    await page.getByText('Save an address first, then send a test.').waitFor();
+    const address = page.getByLabel('Webhook address');
+    await address.fill('https://hooks.example.com/rainmaker');
+    await page.getByText('Save your change first: the test goes to the saved address.').waitFor();
+    expect(await test.isDisabled()).toBe(true);
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await until(() => mock.state.settings.notifyWebhookUrl === 'https://hooks.example.com/rainmaker');
+    await until(async () => !(await test.isDisabled()));
+    await test.click();
+    await page.getByText('Sent. The webhook accepted the message (HTTP 200 OK).').waitFor();
+
+    await address.fill('https://hooks.example.com/fail');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await until(() => mock.state.settings.notifyWebhookUrl === 'https://hooks.example.com/fail');
+    await until(async () => !(await test.isDisabled()));
+    await test.click();
+    await page.getByText(/The webhook refused the message \(HTTP 404 Not Found\)/).waitFor();
+  });
+
   it('warns before signing the browser out of every site', async () => {
     await open(DESKTOP);
     await section('browser', 'Browser');

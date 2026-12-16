@@ -8,6 +8,7 @@ import type {
   EventLevel,
   FileKind,
   FileMeta,
+  HelpAction,
   HelpKind,
   HelpRequest,
   LandingPage,
@@ -202,6 +203,7 @@ const toHelp = (r: Row): HelpRequest => ({
   response: r.response,
   createdAt: iso(r.created_at),
   resolvedAt: isoOrNull(r.resolved_at),
+  ...(r.action ? { action: r.action } : {}),
 });
 
 const toMessage = (r: Row): ChatMessage => ({
@@ -376,6 +378,7 @@ export interface NewHelp {
   detail?: string;
   url?: string | null;
   options?: string[];
+  action?: HelpAction | null;
 }
 export interface NewLead {
   campaignId: string;
@@ -1059,8 +1062,8 @@ export function createRepos(db: Db, box: CryptoBox, opts: ReposOptions) {
   const help = {
     async create(input: NewHelp): Promise<HelpRequest> {
       const rows = await db.query<Row>(
-        `INSERT INTO help_requests (id, campaign_id, run_id, task_id, kind, title, detail, url, options)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) RETURNING *`,
+        `INSERT INTO help_requests (id, campaign_id, run_id, task_id, kind, title, detail, url, options, action)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb) RETURNING *`,
         [
           newId('hlp'),
           input.campaignId ?? null,
@@ -1071,6 +1074,7 @@ export function createRepos(db: Db, box: CryptoBox, opts: ReposOptions) {
           input.detail ?? '',
           input.url ?? null,
           JSON.stringify(input.options ?? []),
+          input.action ? JSON.stringify(input.action) : null,
         ],
       );
       return toHelp(rows[0]!);

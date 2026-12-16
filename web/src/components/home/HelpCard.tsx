@@ -57,6 +57,7 @@ export function HelpCard({
         <h3 id={titleId} className="text-[1.0625rem] font-semibold leading-snug text-ink">
           {help.title}
         </h3>
+        {help.action ? <p className="text-[0.9375rem] font-semibold text-ink">Approve: {help.action.summary}</p> : null}
         {help.detail ? <Markdown text={help.detail} className="text-[0.9375rem] text-ink-2" /> : null}
         {help.url ? (
           <a

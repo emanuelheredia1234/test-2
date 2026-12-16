@@ -83,13 +83,25 @@ const bareHost = (url: string): string => {
   }
 };
 
+/** "host" of a URL, or "host:port" when the allowed entry it is compared with names a port. */
+const hostFor = (url: string, entry: string): string => {
+  const host = bareHost(url);
+  if (!entry.includes(':') || !host) return host;
+  try {
+    return `${host}:${new URL(url).port}`;
+  } catch {
+    return host;
+  }
+};
+
 /** null when the page and the element's frame are both on one of `hosts`, else the refusal. */
 function hostRefusal(env: ActEnv, frameUrl: string, hosts: string[], target: string): string | null {
   const allowed = hosts.map((h) => h.toLowerCase().replace(/^www\./, '')).filter(Boolean);
+  const onAllowed = (url: string) => allowed.some((h) => hostFor(url, h) === h);
   const pageHost = bareHost(env.tab.page.url());
   const frameHost = bareHost(frameUrl);
-  if (!allowed.includes(pageHost)) return `Refused: the page is now on ${pageHost || 'no site'}, not ${allowed.join(' / ')}; nothing was typed.`;
-  if (!allowed.includes(frameHost)) {
+  if (!onAllowed(env.tab.page.url())) return `Refused: the page is now on ${pageHost || 'no site'}, not ${allowed.join(' / ')}; nothing was typed.`;
+  if (!onAllowed(frameUrl)) {
     return `Refused: ${target} sits in an embedded frame from ${frameHost || 'an unknown address'}, not ${allowed.join(' / ')}; nothing was typed.`;
   }
   return null;

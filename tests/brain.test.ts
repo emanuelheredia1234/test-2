@@ -212,6 +212,8 @@ describe('brain: keys', () => {
       keyHint: '0001',
       lastError: null,
       defaults: PROVIDER_DEFAULTS.anthropic,
+      // Its place in the automatic choice per role (ROLE_PREFERENCE): first for the agent and fast jobs, no images.
+      preference: { agent: 0, fast: 0, research: 1 },
     });
     await brain.call({ role: 'agent' }, ask);
     expect(vendors.anthropic.keys).toEqual([KEY.anthropic]);

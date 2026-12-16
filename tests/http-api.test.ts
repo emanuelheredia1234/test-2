@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { AppState, Campaign, FileMeta, HelpRequest, Lead, Memory, Task } from '../shared/types';
+import type { UsageSummary } from '../shared/api';
+import type { AppState, Campaign, FileMeta, HelpRequest, Lead, Memory, MetricsSummary, ModelRole, ProviderStatus, Task } from '../shared/types';
+import { MODEL_ROLES } from '../shared/types';
+import { ROLE_PREFERENCE } from '../server/llm/providers';
 import multer from 'multer';
 import { createHttpServer, type HttpServer } from '../server/http/app';
 import { mapError } from '../server/http/errors';
@@ -379,5 +382,91 @@ describe('browser and activity', () => {
     expect(mapError(new LlmError('google', 'rate_limit', '429'))).toMatchObject({ status: 400, body: { code: 'provider_error' } });
     expect(mapError(new LlmError('google', 'rate_limit', '429')).body.error).toMatch(/rate-limiting/);
     expect(mapError(new Error('boom'))).toMatchObject({ status: 500, unexpected: true });
+  });
+});
+
+describe('settings follow-ups: webhook test, usage, provider preference, revenue per currency', () => {
+  it('sends a test notification through the outbound guard and reports the outcome in words', async () => {
+    await json('PATCH', '/api/settings', { notifyWebhookUrl: '' });
+    const none = await json('POST', '/api/settings/notify-test', undefined, 400);
+    expect(none).toEqual({ code: 'invalid', error: expect.stringMatching(/Save a notification webhook address first/) });
+
+    await json('PATCH', '/api/settings', { notifyWebhookUrl: 'https://127.0.0.1:9/services/T000/B000/hook-secret-part' });
+    const refused = await json('POST', '/api/settings/notify-test');
+    expect(refused).toEqual({ ok: false, status: null, message: expect.stringMatching(/^Not sent: 127\.0\.0\.1 is a private address/) });
+    expect(JSON.stringify(refused)).not.toContain('hook-secret-part');
+
+    expect((await call('POST', '/api/settings/notify-test', undefined, { cookie: '' })).status).toBe(401);
+    const noCsrf = await fetch(`${base}/api/settings/notify-test`, { method: 'POST', headers: { cookie } });
+    expect(noCsrf.status).toBe(403);
+    await json('PATCH', '/api/settings', { notifyWebhookUrl: null });
+  });
+
+  it('reads AI usage per provider, model and role', async () => {
+    await deps.repos.usage.add({ provider: 'anthropic', model: 'claude-big', role: 'agent', inputTokens: 1000, cachedTokens: 200, outputTokens: 300, costUsd: 0.5 });
+    await deps.repos.usage.add({ provider: 'anthropic', model: 'claude-big', role: 'agent', inputTokens: 500, outputTokens: 100, costUsd: 0.25 });
+    await deps.repos.usage.add({ provider: 'google', model: 'gemini-flash', role: 'fast', inputTokens: 50, outputTokens: 10, costUsd: 0.01 });
+    await deps.repos.usage.add({ provider: 'google', model: 'gemini-image', role: 'image', inputTokens: 0, outputTokens: 0, costUsd: 0.04 });
+    // Older than the window: not counted.
+    await deps.db.query(
+      `INSERT INTO usage (ts, provider, model, role, input_tokens, output_tokens, cost_usd) VALUES (now() - interval '40 days', 'openai', 'gpt-old', 'agent', 9, 9, 9)`,
+    );
+    const usage = await json<UsageSummary>('GET', '/api/usage?days=30');
+    expect(usage.days).toBe(30);
+    expect(Date.now() - Date.parse(usage.since)).toBeLessThan(30 * 86_400_000);
+    expect(usage.rows.slice(0, 3)).toEqual([
+      { provider: 'anthropic', model: 'claude-big', role: 'agent', calls: 2, inputTokens: 1500, cachedTokens: 200, outputTokens: 400, costUsd: 0.75 },
+      { provider: 'google', model: 'gemini-image', role: 'image', calls: 1, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0.04 },
+      { provider: 'google', model: 'gemini-flash', role: 'fast', calls: 1, inputTokens: 50, cachedTokens: 0, outputTokens: 10, costUsd: 0.01 },
+    ]);
+    expect(usage.rows.some((r) => r.model === 'gpt-old')).toBe(false);
+    expect(usage.totals.calls).toBe(usage.rows.reduce((a, r) => a + r.calls, 0));
+    expect(usage.totals.costUsd).toBeCloseTo(usage.rows.reduce((a, r) => a + r.costUsd, 0), 9);
+    expect((await json<UsageSummary>('GET', '/api/usage')).days).toBe(30);
+    expect((await json<UsageSummary>('GET', '/api/usage?days=9999')).days).toBe(365);
+    expect((await json<UsageSummary>('GET', '/api/usage?days=1')).rows.some((r) => r.model === 'claude-big')).toBe(true);
+    expect((await json<UsageSummary>('GET', '/api/usage?days=365')).rows.some((r) => r.model === 'gpt-old')).toBe(true);
+    expect((await json('GET', '/api/usage?days=soon', undefined, 400)).code).toBe('invalid');
+    expect((await call('GET', '/api/usage', undefined, { cookie: '' })).status).toBe(401);
+  });
+
+  it('exposes the automatic model order with each provider', async () => {
+    const providers = await json<ProviderStatus[]>('GET', '/api/providers');
+    const order = (role: ModelRole) =>
+      providers.filter((p) => p.preference[role] !== undefined).sort((a, b) => a.preference[role]! - b.preference[role]!).map((p) => p.id);
+    for (const role of MODEL_ROLES) expect(order(role), role).toEqual(ROLE_PREFERENCE[role]);
+    expect(providers.find((p) => p.id === 'anthropic')!.preference.image).toBeUndefined();
+    expect((await json<AppState>('GET', '/api/state')).providers[0]!.preference).toEqual(providers[0]!.preference);
+  });
+
+  it('breaks revenue down per currency and keeps the plain total', async () => {
+    const shop = await json<Campaign>('POST', '/api/campaigns', { name: 'Currency shop' });
+    await json('POST', '/api/conversions', { campaignId: shop.id, amount: 100, currency: 'eur' });
+    await json('POST', '/api/conversions', { campaignId: shop.id, amount: 50, currency: 'EUR' });
+    await json('POST', '/api/conversions', { campaignId: shop.id, amount: 20, currency: 'USD' });
+    await json('POST', '/api/conversions', { campaignId: shop.id, amount: null, currency: 'GBP' });
+    const prev = await deps.repos.conversions.add({ campaignId: shop.id, amount: 30, currency: 'USD' });
+    await deps.db.query(`UPDATE conversions SET created_at = now() - interval '10 days' WHERE id = $1`, [prev.id]);
+    const m = await json<MetricsSummary>('GET', `/api/metrics?campaignId=${shop.id}&days=7`);
+    expect(m.totals.revenue).toBe(170);
+    expect(m.totals.conversions).toBe(4);
+    expect(m.previous.revenue).toBe(30);
+    expect(m.revenueByCurrency).toEqual([
+      { currency: 'EUR', revenue: 150, conversions: 2, previousRevenue: 0 },
+      { currency: 'USD', revenue: 20, conversions: 1, previousRevenue: 30 },
+      { currency: 'GBP', revenue: 0, conversions: 1, previousRevenue: 0 },
+    ]);
+    const all = await json<MetricsSummary>('GET', '/api/metrics?days=7');
+    expect(all.revenueByCurrency.find((r) => r.currency === 'EUR')).toMatchObject({ revenue: 249, conversions: 3 });
+  });
+
+  it('creates an account with password null, and clears one with null', async () => {
+    const acc = await json('POST', '/api/accounts', { site: 'reddit.com', username: 'acme', password: null });
+    expect(acc.hasPassword).toBe(false);
+    const withPw = await json('PATCH', `/api/accounts/${acc.id}`, { password: 'pw-123456' });
+    expect(withPw.hasPassword).toBe(true);
+    expect((await json('PATCH', `/api/accounts/${acc.id}`, { password: '' })).hasPassword).toBe(true);
+    expect((await json('PATCH', `/api/accounts/${acc.id}`, { password: null })).hasPassword).toBe(false);
+    await json('DELETE', `/api/accounts/${acc.id}`);
   });
 });

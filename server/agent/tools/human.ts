@@ -1,8 +1,11 @@
-import type { HelpKind, HelpRequest } from '../../../shared/types';
+import type { HelpAction, HelpKind, HelpRequest } from '../../../shared/types';
 import { notifyOwner } from '../../util/notify';
 import { sleep } from '../../util/misc';
+import { addGrant, describeGrant, type GrantKind, grantForAnswer, isApproval, liftDailyLimit, MAX_GRANT_TIMES, normalizeSite } from '../grants';
 import type { AgentTool, ToolContext, ToolOutcome } from '../types';
-import { bool, clip, currentStep, defineTool, fail, ok, params, str, strList } from './shared';
+import { bool, clip, defineTool, fail, int, ok, params, str, strList } from './shared';
+
+export { isApproval };
 
 /** How long ask_owner / request_spend wait for an answer in place. Mutable so tests can shorten the window. */
 export const helpWait = { pollMs: 2000, timeoutMs: 10 * 60_000 };
@@ -11,20 +14,14 @@ export const helpWait = { pollMs: 2000, timeoutMs: 10 * 60_000 };
 const WAIT_KINDS: HelpKind[] = ['login', 'captcha', 'verification', 'payment'];
 const HELP_KINDS: HelpKind[] = ['login', 'captcha', 'verification', 'approval', 'question', 'payment', 'other'];
 
-/** An owner reply that approves what was asked ("Approve", "yes", "ok, go ahead"...). */
-export function isApproval(response: string | null): boolean {
-  if (!response) return false;
-  const r = response.trim().toLowerCase();
-  if (/^(no|nope|don'?t|do not|decline|declined|reject|rejected|deny|denied|stop|cancel)\b/.test(r)) return false;
-  return /^(approve|approved|yes|yep|yeah|y|ok|okay|sure|go|go ahead|do it|confirm|confirmed|accept|accepted|fine|agreed|lgtm)\b/.test(r) || r.startsWith('\u{1F44D}');
-}
-
 export interface HelpAsk {
   kind: HelpKind;
   title: string;
   detail: string;
   options: string[];
   wait: boolean;
+  /** What "Approve" allows, for approvals and spend requests. */
+  action?: HelpAction;
 }
 
 export type HelpOutcome =
@@ -45,9 +42,11 @@ export async function requestHelp(ctx: ToolContext, ask: HelpAsk): Promise<HelpO
     detail: ask.detail,
     url,
     options: ask.options,
+    action: ask.action ?? null,
   });
   await bus.emit({ type: 'help.created', level: 'warn', campaignId: ctx.campaign.id, runId: ctx.run.id, title: `Needs you: ${help.title}`, data: { help } });
-  void notifyOwner(settings, { type: 'help', title: `Needs you: ${help.title}`, detail: help.detail, url: ctx.deps.publicBaseUrl(), data: { helpId: help.id, kind: help.kind } });
+  const detail = ask.action ? `Approve: ${ask.action.summary}.\n\n${help.detail}` : help.detail;
+  void notifyOwner(settings, { type: 'help', title: `Needs you: ${help.title}`, detail, url: ctx.deps.publicBaseUrl(), data: { helpId: help.id, kind: help.kind } });
   if (!ask.wait) return { status: 'parked', help };
 
   const deadline = Date.now() + helpWait.timeoutMs;
@@ -68,12 +67,51 @@ export function parkedOutcome(help: HelpRequest, timedOut: boolean): ToolOutcome
   });
 }
 
-const askOwner = defineTool<{ kind: HelpKind; title: string; detail: string; options?: string[]; wait_here?: boolean }>({
+/** What ask_owner kind "approval" can ask for (purchases go through request_spend). */
+const APPROVAL_ACTIONS: Exclude<GrantKind, 'purchase'>[] = ['post', 'signup', 'publish_page', 'public_file', 'more_posts'];
+
+/** The structured approval of an ask_owner call, or the reason it is incomplete. */
+function approvalAction(args: { action?: string; site?: string; times?: number }, ctx: ToolContext): HelpAction | string {
+  const kind = args.action as (typeof APPROVAL_ACTIONS)[number] | undefined;
+  if (!kind || !APPROVAL_ACTIONS.includes(kind)) {
+    return `For kind "approval", say what the owner approves: action (${APPROVAL_ACTIONS.map((a) => `"${a}"`).join(', ')}) and site (the host name, e.g. "reddit.com"; for publish_page the page slug, for public_file the file name). To buy something use request_spend; for a decision that unlocks no action use kind "question".`;
+  }
+  const given = args.site?.trim() ?? '';
+  const browserKind = kind === 'post' || kind === 'signup' || kind === 'more_posts';
+  const site = normalizeSite(kind, given || (browserKind ? (ctx.deps.browser.status().url ?? '') : ''));
+  const hostname = site.split(':')[0] ?? '';
+  if (!site || (browserKind && site !== '*' && !hostname.includes('.') && hostname !== 'localhost')) {
+    return browserKind
+      ? `Give site: the host name of the site where you will do it, e.g. "reddit.com" (or open the page first; the current page's site is used when site is omitted).`
+      : `Give site: ${kind === 'publish_page' ? 'the slug of the landing page' : 'the file name'}.`;
+  }
+  const times = kind === 'post' || kind === 'signup' ? Math.max(1, Math.min(MAX_GRANT_TIMES, Math.round(args.times ?? 1))) : 1;
+  const action: HelpAction = { kind, site, summary: '', ...(times > 1 ? { times } : {}) };
+  action.summary = describeGrant(action);
+  return action;
+}
+
+/** Record what the owner just approved: a grant for this run and its task, or today's lifted posting limit. */
+export async function recordApproval(ctx: ToolContext, help: HelpRequest): Promise<string> {
+  const grant = grantForAnswer(help);
+  if (!grant) return '';
+  if (grant.kind === 'more_posts') {
+    await liftDailyLimit(ctx.deps, grant.site);
+    await addGrant(ctx.deps, ctx.task?.id ?? null, ctx.state, { ...grant, usesLeft: 0 });
+    return ` Approved: ${grant.summary}.`;
+  }
+  await addGrant(ctx.deps, ctx.task?.id ?? null, ctx.state, grant);
+  const uses = grant.usesLeft > 1 ? `${grant.usesLeft} times` : 'once';
+  return ` Approval recorded: you may now ${grant.summary.replace(/ \(up to \d+ times\)$/, '')}, ${uses}. It is used up by that action; anything else still needs its own approval.`;
+}
+
+const askOwner = defineTool<{ kind: HelpKind; title: string; detail: string; options?: string[]; wait_here?: boolean; action?: string; site?: string; times?: number }>({
   name: 'ask_owner',
   group: 'human',
   description: [
     'Ask the owner for something only they can do or decide. They get a notification and answer in the dashboard.',
-    'Kinds: login (sign in to a site in the live browser), captcha (a CAPTCHA or "are you human" check), verification (2FA code, e-mail or phone confirmation), payment (card details or a purchase above your allowance), approval (permission for a specific action; describe exactly what you will publish/send/create and where), question (a fact or decision you cannot find or should not guess), other.',
+    'Kinds: login (sign in to a site in the live browser), captcha (a CAPTCHA or "are you human" check), verification (2FA code, e-mail or phone confirmation), payment (the owner enters card details after request_spend was approved), approval (permission for one guarded action: give action and site, and describe in detail exactly what you will publish/send/create), question (a fact or decision you cannot find or should not guess), other.',
+    'An approval allows that one action (or `times` of them) on that site only, for 24 hours; it is used up when the action has run. Ask for each guarded action you need (times=2 when the site needs two publishing buttons, such as Reply to open the box and then Post); purchases go through request_spend instead.',
     'wait_here=true keeps this run waiting up to 10 minutes for the answer (default for login, captcha, verification and payment, where the owner usually acts right away in the live browser). Otherwise the run ends as blocked and the task resumes with the answer later, so finish everything else useful first.',
     'Ask one clear question with the context needed to answer it from a phone; offer quick-reply options when the answer is a choice.',
   ].join(' '),
@@ -84,6 +122,12 @@ const askOwner = defineTool<{ kind: HelpKind; title: string; detail: string; opt
       detail: str('What exactly you need, why, and what you will do with the answer.'),
       options: strList('Quick-reply choices, e.g. ["Approve", "Decline"]. Omit for a free-text answer.'),
       wait_here: bool('Wait for the answer inside this run (see description).'),
+      action: str(
+        'kind "approval" only: what the owner approves. post = a post, reply, comment, message, invitation or other submit that others see; signup = create an account; publish_page = publish a landing page; public_file = make a file public; more_posts = lift today\'s posting limit on the site.',
+        APPROVAL_ACTIONS,
+      ),
+      site: str('kind "approval" only: host name of the site ("reddit.com"; default: the current page\'s site); for publish_page the page slug, for public_file the file name; for more_posts "all" lifts the overall limit.'),
+      times: int(`kind "approval" only, post or signup: how many such actions the approval covers (1-${MAX_GRANT_TIMES}, default 1). Say so in the detail.`),
     },
     ['kind', 'title', 'detail'],
   ),
@@ -91,19 +135,23 @@ const askOwner = defineTool<{ kind: HelpKind; title: string; detail: string; opt
     const title = args.title.trim().slice(0, 200);
     if (!title) return fail('The request needs a title.');
     const options = (args.options ?? []).map((o) => o.trim().slice(0, 80)).filter(Boolean).slice(0, 6);
-    if (args.kind === 'approval' && options.length === 0) options.push('Approve', 'Decline');
+    let action: HelpAction | undefined;
+    const detail = args.detail.trim().slice(0, 4000);
+    if (args.kind === 'approval') {
+      const a = approvalAction(args, ctx);
+      if (typeof a === 'string') return fail(a);
+      action = a;
+      if (options.length === 0) options.push('Approve', 'Decline');
+    }
     const wait = args.wait_here ?? WAIT_KINDS.includes(args.kind);
-    const r = await requestHelp(ctx, { kind: args.kind, title, detail: args.detail.trim().slice(0, 4000), options, wait });
+    const r = await requestHelp(ctx, { kind: args.kind, title, detail, options, wait, action });
     if (r.status === 'parked' || r.status === 'timeout') return parkedOutcome(r.help, r.status === 'timeout');
     if (r.status === 'dismissed') {
       return ok(`The owner declined this request ("${title}"). Do not ask again for the same thing; change the plan or finish with the reason.`);
     }
     const response = r.help.response ?? '';
     let text = `The owner answered: "${clip(response, 3000)}".`;
-    if (args.kind === 'approval' && isApproval(response)) {
-      ctx.state.flags.approvedAtStep = currentStep(ctx);
-      text += ' Approval recorded: for the next 12 steps you may carry out exactly what you asked about.';
-    }
+    if (args.kind === 'approval' && isApproval(response)) text += await recordApproval(ctx, r.help);
     if (WAIT_KINDS.includes(args.kind) || ctx.deps.browser.status().running) {
       text += ' The owner may have used the browser meanwhile, so the page may have changed — look at the new snapshot before acting on it.';
     }

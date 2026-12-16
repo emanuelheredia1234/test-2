@@ -57,6 +57,7 @@ export function provider(configured: boolean): ProviderStatus {
     keyHint: configured ? 'abcd' : null,
     lastError: null,
     defaults: {},
+    preference: { agent: 0, fast: 0, research: 1 },
   };
 }
 

@@ -297,6 +297,26 @@ export interface HelpRequest {
   response: string | null;
   createdAt: string;
   resolvedAt: string | null;
+  /** For approvals and spend requests: exactly what "Approve" allows (one kind of action on one site). */
+  action?: HelpAction | null;
+}
+
+/**
+ * The structured part of an approval: the owner's "Approve" grants this and nothing else, for one use (or `times`),
+ * on this site only, and it expires.
+ */
+export interface HelpAction {
+  /** post = publish, reply, comment, send, invite…; more_posts = lift today's posting limit on the site. */
+  kind: 'signup' | 'post' | 'purchase' | 'publish_page' | 'public_file' | 'more_posts';
+  /** Host name ("reddit.com"); for publish_page the page slug, for public_file the file name. */
+  site: string;
+  /** One line for the owner, shown as "Approve: <summary>", e.g. "post on reddit.com". */
+  summary: string;
+  /** How many such actions the approval covers (default 1). */
+  times?: number;
+  /** purchase: the most the purchase may cost, in `currency`. */
+  amount?: number;
+  currency?: string;
 }
 
 export interface ChatMessage {

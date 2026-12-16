@@ -37,12 +37,15 @@ export function HelpBanner({
   onOpenPage,
   onDone,
   busy,
+  offline = false,
 }: {
   help: HelpRequest;
   /** Present when the request names a page the browser is not showing yet. */
   onOpenPage: (() => void) | null;
   onDone: () => void;
   busy: boolean;
+  /** The live connection is down: opening the page (which takes control and navigates) cannot work. */
+  offline?: boolean;
 }) {
   const view = helpKindView(help.kind);
   const Icon = view.icon;
@@ -52,12 +55,20 @@ export function HelpBanner({
         <Icon className="mt-0.5 size-4.5 shrink-0 text-info" aria-hidden />
         <div className="min-w-0 flex-1">
           <p className="font-semibold leading-snug text-ink">{help.title}</p>
+          {help.action ? <p className="text-sm font-semibold text-ink">Approve: {help.action.summary}</p> : null}
           {help.detail ? <Markdown text={help.detail} className="line-clamp-2 text-sm text-ink-2" /> : null}
         </div>
       </div>
       <div className="flex flex-wrap gap-2 sm:pl-7">
         {onOpenPage && help.url ? (
-          <Button size="sm" icon={ExternalLink} onClick={onOpenPage} aria-label={`Take control and open ${hostOf(help.url)}`}>
+          <Button
+            size="sm"
+            icon={ExternalLink}
+            onClick={onOpenPage}
+            disabled={offline}
+            aria-describedby={offline ? 'live-offline' : undefined}
+            aria-label={`Take control and open ${hostOf(help.url)}`}
+          >
             <span className="sm:hidden">Open the page</span>
             <span className="hidden sm:inline">Open {hostOf(help.url)}</span>
           </Button>
