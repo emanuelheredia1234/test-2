@@ -22,6 +22,18 @@ export const BUNDLED_BROWSER = 'bundled';
 
 let prepared: Promise<PortableBrowser> | null = null;
 
+/** The folder that holds package.json, from source (server/browser) and from the bundle (dist/server) alike. */
+function appRoot(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 6; i++) {
+    if (existsSync(path.join(dir, 'package.json'))) return dir;
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return process.cwd();
+}
+
 async function unpack(): Promise<PortableBrowser> {
   const mod = await import('@sparticuz/chromium');
   const chromium = mod.default;
@@ -31,11 +43,13 @@ async function unpack(): Promise<PortableBrowser> {
   // The package only unpacks its shared libraries on hosts it recognises; this host needs them too.
   const libraries = path.join(await mod.inflate(path.join(packageDir, 'bin', 'al2023.tar.br')), 'lib');
   if (!existsSync(executable)) throw new Error('the bundled browser could not be unpacked');
-  const inherited = process.env.LD_LIBRARY_PATH;
+  // The browser's NSS libraries also need SQLite, which a bare machine lacks: see vendor/chromium-libs/README.md.
+  const vendored = path.join(appRoot(), 'vendor', 'chromium-libs');
+  const searchPath = [libraries, ...(existsSync(vendored) ? [vendored] : []), ...(process.env.LD_LIBRARY_PATH ? [process.env.LD_LIBRARY_PATH] : [])];
   return {
     path: executable,
     env: {
-      LD_LIBRARY_PATH: inherited ? `${libraries}:${inherited}` : libraries,
+      LD_LIBRARY_PATH: searchPath.join(':'),
       FONTCONFIG_PATH: path.join(os.tmpdir(), 'fonts'),
     },
     // Rendering without a GPU. The package's other suggestions (disabling web security and site isolation) are
