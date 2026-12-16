@@ -1,6 +1,10 @@
 /**
- * Database schema. Append new migrations; never edit one that has shipped.
+ * Database schema. Append new migrations; never change what a shipped one creates.
  * All ids are app-generated short strings (see newId) except append-only logs, which use serial ids.
+ *
+ * Every statement must be safe to run when its object already exists (IF NOT EXISTS): some hosts copy the
+ * development schema to the production database when the app is published (Replit does), before the app has
+ * recorded the migration as applied, and the app must still start.
  */
 export interface Migration {
   id: string;
@@ -11,14 +15,14 @@ export const MIGRATIONS: Migration[] = [
   {
     id: '001_init',
     sql: `
-CREATE TABLE kv (
+CREATE TABLE IF NOT EXISTS kv (
   key text PRIMARY KEY,
   value jsonb NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- Encrypted small secrets (API keys). ciphertext is CryptoBox output.
-CREATE TABLE secrets (
+CREATE TABLE IF NOT EXISTS secrets (
   name text PRIMARY KEY,
   ciphertext text NOT NULL,
   hint text,
@@ -26,13 +30,13 @@ CREATE TABLE secrets (
 );
 
 -- Opaque binary blobs (e.g. the encrypted browser login state).
-CREATE TABLE blobs (
+CREATE TABLE IF NOT EXISTS blobs (
   key text PRIMARY KEY,
   data bytea NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE campaigns (
+CREATE TABLE IF NOT EXISTS campaigns (
   id text PRIMARY KEY,
   name text NOT NULL,
   status text NOT NULL DEFAULT 'draft',
@@ -50,7 +54,7 @@ CREATE TABLE campaigns (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE files (
+CREATE TABLE IF NOT EXISTS files (
   id text PRIMARY KEY,
   campaign_id text REFERENCES campaigns(id) ON DELETE CASCADE,
   name text NOT NULL,
@@ -63,9 +67,9 @@ CREATE TABLE files (
   meta jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX files_campaign ON files (campaign_id, created_at);
+CREATE INDEX IF NOT EXISTS files_campaign ON files (campaign_id, created_at);
 
-CREATE TABLE tasks (
+CREATE TABLE IF NOT EXISTS tasks (
   id text PRIMARY KEY,
   campaign_id text NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   title text NOT NULL,
@@ -84,9 +88,9 @@ CREATE TABLE tasks (
   started_at timestamptz,
   finished_at timestamptz
 );
-CREATE INDEX tasks_pick ON tasks (campaign_id, status, priority DESC, created_at);
+CREATE INDEX IF NOT EXISTS tasks_pick ON tasks (campaign_id, status, priority DESC, created_at);
 
-CREATE TABLE runs (
+CREATE TABLE IF NOT EXISTS runs (
   id text PRIMARY KEY,
   campaign_id text REFERENCES campaigns(id) ON DELETE CASCADE,
   task_id text,
@@ -105,10 +109,10 @@ CREATE TABLE runs (
   started_at timestamptz NOT NULL DEFAULT now(),
   ended_at timestamptz
 );
-CREATE INDEX runs_campaign ON runs (campaign_id, started_at DESC);
-CREATE INDEX runs_task ON runs (task_id);
+CREATE INDEX IF NOT EXISTS runs_campaign ON runs (campaign_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS runs_task ON runs (task_id);
 
-CREATE TABLE run_steps (
+CREATE TABLE IF NOT EXISTS run_steps (
   id text PRIMARY KEY,
   run_id text NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   idx int NOT NULL,
@@ -118,9 +122,9 @@ CREATE TABLE run_steps (
   cost_usd double precision NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX run_steps_run ON run_steps (run_id, idx);
+CREATE INDEX IF NOT EXISTS run_steps_run ON run_steps (run_id, idx);
 
-CREATE TABLE events (
+CREATE TABLE IF NOT EXISTS events (
   id serial PRIMARY KEY,
   ts timestamptz NOT NULL DEFAULT now(),
   type text NOT NULL,
@@ -130,9 +134,9 @@ CREATE TABLE events (
   title text NOT NULL DEFAULT '',
   data jsonb NOT NULL DEFAULT '{}'::jsonb
 );
-CREATE INDEX events_campaign ON events (campaign_id, id DESC);
+CREATE INDEX IF NOT EXISTS events_campaign ON events (campaign_id, id DESC);
 
-CREATE TABLE memories (
+CREATE TABLE IF NOT EXISTS memories (
   id text PRIMARY KEY,
   campaign_id text REFERENCES campaigns(id) ON DELETE CASCADE,
   kind text NOT NULL,
@@ -150,10 +154,10 @@ CREATE TABLE memories (
   updated_at timestamptz NOT NULL DEFAULT now(),
   tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', title || ' ' || tags_text || ' ' || content)) STORED
 );
-CREATE INDEX memories_tsv ON memories USING GIN (tsv);
-CREATE INDEX memories_kind ON memories (kind, status);
+CREATE INDEX IF NOT EXISTS memories_tsv ON memories USING GIN (tsv);
+CREATE INDEX IF NOT EXISTS memories_kind ON memories (kind, status);
 
-CREATE TABLE help_requests (
+CREATE TABLE IF NOT EXISTS help_requests (
   id text PRIMARY KEY,
   campaign_id text,
   run_id text,
@@ -168,9 +172,9 @@ CREATE TABLE help_requests (
   created_at timestamptz NOT NULL DEFAULT now(),
   resolved_at timestamptz
 );
-CREATE INDEX help_status ON help_requests (status, created_at);
+CREATE INDEX IF NOT EXISTS help_status ON help_requests (status, created_at);
 
-CREATE TABLE messages (
+CREATE TABLE IF NOT EXISTS messages (
   id text PRIMARY KEY,
   seq serial,
   campaign_id text,
@@ -179,9 +183,9 @@ CREATE TABLE messages (
   seen_by_agent boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX messages_seq ON messages (seq);
+CREATE INDEX IF NOT EXISTS messages_seq ON messages (seq);
 
-CREATE TABLE leads (
+CREATE TABLE IF NOT EXISTS leads (
   id text PRIMARY KEY,
   campaign_id text NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   name text NOT NULL DEFAULT '',
@@ -196,9 +200,9 @@ CREATE TABLE leads (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX leads_campaign ON leads (campaign_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS leads_campaign ON leads (campaign_id, created_at DESC);
 
-CREATE TABLE pages (
+CREATE TABLE IF NOT EXISTS pages (
   id text PRIMARY KEY,
   campaign_id text NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   slug text NOT NULL UNIQUE,
@@ -211,7 +215,7 @@ CREATE TABLE pages (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE links (
+CREATE TABLE IF NOT EXISTS links (
   id text PRIMARY KEY,
   campaign_id text NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   code text NOT NULL UNIQUE,
@@ -223,7 +227,7 @@ CREATE TABLE links (
 );
 
 -- Append-only traffic log: kind = 'view' (landing page), 'click' (tracked link).
-CREATE TABLE visits (
+CREATE TABLE IF NOT EXISTS visits (
   id serial PRIMARY KEY,
   ts timestamptz NOT NULL DEFAULT now(),
   kind text NOT NULL,
@@ -233,9 +237,9 @@ CREATE TABLE visits (
   referrer text NOT NULL DEFAULT '',
   visitor text NOT NULL DEFAULT ''
 );
-CREATE INDEX visits_campaign_ts ON visits (campaign_id, ts);
+CREATE INDEX IF NOT EXISTS visits_campaign_ts ON visits (campaign_id, ts);
 
-CREATE TABLE conversions (
+CREATE TABLE IF NOT EXISTS conversions (
   id text PRIMARY KEY,
   campaign_id text NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
   lead_id text,
@@ -245,10 +249,10 @@ CREATE TABLE conversions (
   note text NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX conversions_campaign ON conversions (campaign_id, created_at);
+CREATE INDEX IF NOT EXISTS conversions_campaign ON conversions (campaign_id, created_at);
 
 -- Accounts the agent created or may use. "secret" is the CryptoBox-encrypted password.
-CREATE TABLE accounts (
+CREATE TABLE IF NOT EXISTS accounts (
   id text PRIMARY KEY,
   campaign_id text,
   site text NOT NULL,
@@ -264,7 +268,7 @@ CREATE TABLE accounts (
 );
 
 -- Model usage, one row per model call; drives the daily budget.
-CREATE TABLE usage (
+CREATE TABLE IF NOT EXISTS usage (
   id serial PRIMARY KEY,
   ts timestamptz NOT NULL DEFAULT now(),
   run_id text,
@@ -277,14 +281,14 @@ CREATE TABLE usage (
   output_tokens int NOT NULL DEFAULT 0,
   cost_usd double precision NOT NULL DEFAULT 0
 );
-CREATE INDEX usage_ts ON usage (ts);
+CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
 `,
   },
   {
     id: '002_help_action',
     sql: `
 -- What an approval or spend request allows (HelpAction), so a grant is for one kind of action on one site.
-ALTER TABLE help_requests ADD COLUMN action jsonb;
+ALTER TABLE help_requests ADD COLUMN IF NOT EXISTS action jsonb;
 `,
   },
 ];
