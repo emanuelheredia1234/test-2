@@ -137,6 +137,8 @@ export interface Supervisor {
   stopRun(): Promise<AgentStatus>;
   /** Skip the current idle sleep. */
   wake(): void;
+  /** The owner's "start the next task now": clears retry delays and pacing waits, then wakes the loop. */
+  runNow?(): Promise<AgentStatus>;
   status(): Promise<AgentStatus>;
   /** The owner sent a chat message: answer it soon and let it steer the current/next run. */
   onOwnerMessage(message: ChatMessage): void;

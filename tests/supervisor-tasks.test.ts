@@ -155,6 +155,22 @@ describe('task outcome → task status', () => {
     expect(t.finishedAt).not.toBeNull();
   });
 
+  it('"start the next task now" runs a task that is waiting out its retry delay', async () => {
+    await setup();
+    const t = await runOne(() => ({ outcome: 'error', summary: 'Ended by an error: the browser was not running' }));
+    expect(Date.parse(t.notBefore!)).toBeGreaterThan(Date.now());
+    const runsBefore = calls.length;
+    taskScript = () => ({ outcome: 'done', summary: 'Posted the answers.' });
+    await sup.runNow!();
+    const done = await until(async () => {
+      const x = await deps.repos.tasks.get(t.id);
+      return x?.status === 'done' ? x : null;
+    }, 'the waiting task ran');
+    // The task ran again (the campaign's other task, deliberately scheduled hours ahead, also became runnable).
+    expect(calls.slice(runsBefore).some((c) => c.task?.id === t.id)).toBe(true);
+    expect(done.result).toContain('Posted the answers.');
+  });
+
   it('error: retried after 10 minutes', async () => {
     await setup();
     const t = await runOne(() => ({ outcome: 'error', summary: 'Ended by an error: overloaded' }));

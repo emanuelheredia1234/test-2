@@ -760,6 +760,16 @@ export function createRepos(db: Db, box: CryptoBox, opts: ReposOptions) {
       );
       return rows[0] ? toTask(rows[0]) : null;
     },
+    /** The owner asked for work now: todo tasks waiting out a retry delay become runnable at once. Returns how many. */
+    async clearWaits(campaignIds: string[]): Promise<number> {
+      if (campaignIds.length === 0) return 0;
+      const rows = await db.query<Row>(
+        `UPDATE tasks SET not_before = NULL, updated_at = now()
+         WHERE status = 'todo' AND not_before > now() AND campaign_id = ANY($1::text[]) RETURNING id`,
+        [campaignIds],
+      );
+      return rows.length;
+    },
     /** Earliest future not_before among todo tasks (when the campaign next has something to do). */
     async nextScheduled(campaignId?: string): Promise<string | null> {
       const rows = await db.query<Row>(

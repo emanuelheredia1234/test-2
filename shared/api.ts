@@ -33,7 +33,7 @@
  *   POST   /api/agent/enable                   → AgentStatus        (owner switch on; starts working)
  *   POST   /api/agent/disable                  → AgentStatus        (owner switch off; current run stops at the next step)
  *   POST   /api/agent/stop-run                 → AgentStatus        (abort only the current run)
- *   POST   /api/agent/wake                     → AgentStatus        (skip the idle sleep)
+ *   POST   /api/agent/wake                     → AgentStatus        (start now: skip the idle sleep and retry delays)
  *
  *  Campaigns & files
  *   GET    /api/campaigns                      → Campaign[]

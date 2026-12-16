@@ -62,6 +62,12 @@ export class ScheduleMemo {
   clearCooldown(key: CooldownKey): void {
     this.cooldowns.delete(key);
   }
+  /** The owner asked for work now: forget the pacing waits (planning, onboarding and chat retries). */
+  ownerAskedToWork(): void {
+    this.lastPlanAt.clear();
+    for (const state of this.onboarding.values()) state.retryAt = 0;
+    this.cooldowns.delete('chat');
+  }
   onboardRetryAt(campaignId: string): number {
     return this.onboarding.get(campaignId)?.retryAt ?? 0;
   }

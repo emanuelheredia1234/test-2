@@ -189,6 +189,10 @@ export function settingsRoutes(ctx: HttpContext): Router {
   });
 
   router.post('/agent/wake', async (_req, res) => {
+    if (deps.supervisor.runNow) {
+      res.json(await deps.supervisor.runNow());
+      return;
+    }
     deps.supervisor.wake();
     res.json(await deps.supervisor.status());
   });

@@ -53,6 +53,7 @@ export function createSupervisor(deps: Deps, overrides: SupervisorOverrides = {}
     disable: () => core.disable(),
     stopRun: () => core.stopRun(),
     wake: () => core.wake(),
+    runNow: () => core.runNow(),
     status: () => core.status(),
     onOwnerMessage: (message: ChatMessage) => core.onOwnerMessage(message),
     onHelpClosed: (help: HelpRequest) => core.onHelpClosed(help),
@@ -159,6 +160,19 @@ class SupervisorCore {
   wake(): void {
     if (this.sleeper) this.sleeper();
     else this.wakePending = true;
+  }
+
+  /**
+   * "Start the next task now": besides waking the loop, tasks waiting out a retry delay become runnable and the
+   * pacing waits are forgotten, so the agent really starts something if anything can be done.
+   */
+  async runNow(): Promise<AgentStatus> {
+    const active = (await this.deps.repos.campaigns.list()).filter((c) => c.status === 'active').map((c) => c.id);
+    const cleared = await this.taskLock.run(() => this.deps.repos.tasks.clearWaits(active));
+    this.memo.ownerAskedToWork();
+    if (cleared > 0) log.info(`the owner asked for work now: ${cleared} waiting ${cleared === 1 ? 'task is' : 'tasks are'} runnable again`);
+    this.wake();
+    return this.status();
   }
 
   onOwnerMessage(_message: ChatMessage): void {
