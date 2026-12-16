@@ -12,7 +12,8 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { CDPSession, Page } from 'playwright-core';
-import { connectRemote, findChromium, launchLocal, proxyFromEnv, redactEndpoint, redactUrls, type LaunchedBrowser } from './browser/launch';
+import { connectRemote, describeBrowserSearch, findChromium, type LaunchedBrowser, launchLocal, proxyFromEnv, redactEndpoint, redactUrls } from './browser/launch';
+import { preparePortableChromium, type PortableBrowser } from './browser/portable';
 import { loadConfig, type Config } from './config';
 import { withPostgresTlsFallback } from './db';
 import { MIGRATIONS } from './db/schema';
@@ -204,15 +205,29 @@ async function checkBrowser(config: Config): Promise<void> {
       label = 'Browser (remote)';
       launched = await withTimeout(connectRemote(config.browserCdpUrl, viewport), 40_000, 'Connecting to the remote browser');
     } else {
-      const found = findChromium(config.chromiumPath);
-      if (!found.path) {
-        report({ level: 'fail', name: label, detail: found.error ?? 'Chromium was not found', fix: 'On Replit add the "chromium" system package (replit.nix), or set CHROMIUM_PATH, or set BROWSER_CDP_URL to a hosted browser.' });
-        return;
+      const found = findChromium(config.chromiumPath, { fallback: true });
+      if (found.note) report({ level: 'warn', name: 'Browser path', detail: found.note });
+      let executablePath = found.path;
+      let portable: PortableBrowser | null = null;
+      if (executablePath?.startsWith('/repl/tools/')) {
+        // The Replit workspace has its own Chromium that a published app does not get: check the browser the
+        // published app will really use.
+        report({ level: 'info', name: 'Browser location', detail: `${executablePath} belongs to the Replit workspace and does not exist inside a published app, so the bundled browser is checked instead` });
+        executablePath = null;
       }
-      label = `Browser (${found.path})`;
+      if (!executablePath) {
+        try {
+          portable = await withTimeout(preparePortableChromium(), 120_000, 'Unpacking the bundled browser');
+          executablePath = portable.path;
+        } catch (err) {
+          report({ level: 'fail', name: label, detail: `${found.error ?? 'No system Chromium was found'} The bundled browser could not be prepared (${errorMessage(err)}). Searched: ${describeBrowserSearch()}`, fix: 'Run npm install again so that the @sparticuz/chromium package is present, or set CHROMIUM_PATH, or set BROWSER_CDP_URL to a hosted browser.' });
+          return;
+        }
+      }
+      label = portable ? `Browser (bundled with the app, ${executablePath})` : `Browser (${executablePath})`;
       profileDir = mkdtempSync(path.join(os.tmpdir(), 'rainmaker-doctor-'));
       launched = await withTimeout(
-        launchLocal({ executablePath: found.path, profileDir, headless: true, viewport, proxy: proxyFromEnv() }),
+        launchLocal({ executablePath, profileDir, headless: true, viewport, proxy: proxyFromEnv(), ...(portable ? { extraEnv: portable.env, extraArgs: portable.args } : {}) }),
         70_000,
         'Starting Chromium',
       );

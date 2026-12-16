@@ -50,7 +50,7 @@ describe('cloud browser recovery and remote mode', () => {
   it('connects to a remote browser over CDP', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'rm-remote-'));
     const proc = spawn(CHROMIUM, ['--headless', '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'], { stdio: 'ignore' });
-    const base = await createTestBase({ chromiumPath: '/nonexistent/chrome', browserCdpUrl: null });
+    const base = await createTestBase({ chromiumPath: '/nonexistent/chrome', chromiumFallback: false, browserCdpUrl: null });
     try {
       let port = '';
       await until(() => {
@@ -132,6 +132,11 @@ describe('cloud browser helpers', () => {
     expect(findChromium(CHROMIUM).path).toBe(CHROMIUM);
     expect(findChromium(null).path).toBeTruthy();
     const bad = findChromium('/nonexistent/chrome');
+    // With the fallback (what the server uses), a wrong configured path is reported but the search still runs.
+    const rescued = findChromium('/nonexistent/chrome', { fallback: true });
+    expect(rescued.path).toBeTruthy();
+    expect(rescued.error).toBeNull();
+    expect(rescued.note).toContain('/nonexistent/chrome');
     expect(bad.path).toBeNull();
     expect(bad.error).toContain('/nonexistent/chrome');
   });
@@ -155,7 +160,7 @@ describe('cloud browser helpers', () => {
 
 describe('cloud browser without Chromium', () => {
   it('reports a clear error and never throws', async () => {
-    const base = await createTestBase({ chromiumPath: '/nonexistent/chrome', browserCdpUrl: null });
+    const base = await createTestBase({ chromiumPath: '/nonexistent/chrome', chromiumFallback: false, browserCdpUrl: null });
     try {
       const broken = createBrowserController({ config: base.config, repos: base.repos, box: base.box, settings: base.settings, bus: base.bus });
       await broken.ensureStarted();
@@ -177,7 +182,7 @@ describe('cloud browser without Chromium', () => {
   });
 
   it('explains an unreachable remote browser', async () => {
-    const base = await createTestBase({ chromiumPath: '/nonexistent/chrome', browserCdpUrl: 'http://127.0.0.1:9/devtools?token=s3cret-token' });
+    const base = await createTestBase({ chromiumPath: '/nonexistent/chrome', chromiumFallback: false, browserCdpUrl: 'http://127.0.0.1:9/devtools?token=s3cret-token' });
     try {
       const remote = createBrowserController({ config: base.config, repos: base.repos, box: base.box, settings: base.settings, bus: base.bus });
       expect(remote.status().mode).toBe('remote');

@@ -125,38 +125,73 @@ export interface ChromiumLookup {
   path: string | null;
   /** Human-readable reason when nothing usable was found. */
   error: string | null;
+  /** Set when a browser was found although the configured path was wrong (worth a log line). */
+  note?: string;
+  /** CHROMIUM_PATH asks for the browser that ships with the app (see portable.ts). */
+  bundled?: boolean;
+}
+
+function detectChromium(): string | null {
+  const bundled = scanBundles()[0];
+  if (bundled) return bundled;
+  const system = onPath(['chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome']);
+  if (system) return system;
+  const known = wellKnownLocations().find(isExecutable);
+  if (known) return known;
+  const nix = scanNixStore()[0];
+  if (nix) return nix;
+  try {
+    const registry = chromium.executablePath();
+    if (registry && existsSync(registry) && isExecutable(registry)) return registry;
+  } catch {
+    /* registry lookup is best effort */
+  }
+  return null;
 }
 
 /**
  * Resolve the Chromium executable: the configured path, bundled installs, PATH, common system locations, the Nix
  * store, then Playwright's registry.
+ *
+ * With `fallback`, a configured path that does not exist here is not fatal: the search runs anyway. Hosts that share
+ * one environment between a workspace and a published app (Replit) can hand the app a path that only exists in one.
  */
-export function findChromium(configured: string | null): ChromiumLookup {
+export function findChromium(configured: string | null, opts: { fallback?: boolean } = {}): ChromiumLookup {
+  if (configured === 'bundled') return { path: null, error: null, bundled: true };
   if (configured) {
-    return isExecutable(configured)
-      ? { path: configured, error: null }
-      : { path: null, error: `CHROMIUM_PATH points to ${configured}, which is not an executable file.` };
+    if (isExecutable(configured)) return { path: configured, error: null };
+    const wrong = `CHROMIUM_PATH points to ${configured}, which is not an executable file`;
+    if (!opts.fallback) return { path: null, error: `${wrong}.` };
+    const found = detectChromium();
+    if (found) return { path: found, error: null, note: `${wrong} here; using ${found} instead. Remove or correct CHROMIUM_PATH.` };
+    return { path: null, error: `${wrong}, and no other Chromium was found. Install Chromium (on Replit add the "chromium" Nix package) or correct CHROMIUM_PATH.` };
   }
-  const bundled = scanBundles()[0];
-  if (bundled) return { path: bundled, error: null };
-  const system = onPath(['chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome']);
-  if (system) return { path: system, error: null };
-  const known = wellKnownLocations().find(isExecutable);
-  if (known) return { path: known, error: null };
-  const nix = scanNixStore()[0];
-  if (nix) return { path: nix, error: null };
-  try {
-    const registry = chromium.executablePath();
-    if (registry && existsSync(registry) && isExecutable(registry)) return { path: registry, error: null };
-  } catch {
-    /* registry lookup is best effort */
-  }
+  const found = detectChromium();
+  if (found) return { path: found, error: null };
   return {
     path: null,
     error:
       'No Chromium browser was found. Install Chromium (on Replit add the "chromium" Nix package), ' +
       'set CHROMIUM_PATH to its executable, or set a remote browser (CDP URL) in Settings.',
   };
+}
+
+/** Where the search looked, for the server log when no browser is found (names and paths only, no secrets). */
+export function describeBrowserSearch(): string {
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  let store: string[] = [];
+  try {
+    store = readdirSync('/nix/store').filter((d) => /chrom/i.test(d)).slice(0, 20);
+  } catch {
+    /* no Nix store on this machine */
+  }
+  const parts = [
+    `PATH (${dirs.length} entries): ${dirs.join(':') || '(empty)'}`,
+    `browser bundle folders: ${bundleRoots().filter((r) => existsSync(r)).join(', ') || 'none'}`,
+    `Nix store entries naming a browser: ${store.join(', ') || 'none'}`,
+    `workspace tools folder /repl/tools/bin: ${existsSync('/repl/tools/bin') ? 'present' : 'absent'}`,
+  ];
+  return parts.join(' | ');
 }
 
 export interface ProxyConfig {
@@ -210,6 +245,9 @@ export interface LaunchedBrowser {
 
 export interface LocalLaunchOptions {
   executablePath: string;
+  /** Extra environment and flags, for the bundled browser. */
+  extraEnv?: Record<string, string>;
+  extraArgs?: string[];
   profileDir: string;
   headless: boolean;
   viewport: { width: number; height: number };
@@ -233,8 +271,8 @@ export async function launchLocal(opts: LocalLaunchOptions): Promise<LaunchedBro
   const context = await chromium.launchPersistentContext(opts.profileDir, {
     executablePath: opts.executablePath,
     headless: opts.headless,
-    args: ['--no-sandbox', '--disable-dev-shm-usage', `--window-size=${width},${height}`],
-    env: browserEnv(),
+    args: ['--no-sandbox', '--disable-dev-shm-usage', `--window-size=${width},${height}`, ...(opts.extraArgs ?? [])],
+    env: { ...browserEnv(), ...(opts.extraEnv ?? {}) },
     viewport: { width, height },
     deviceScaleFactor: 1,
     acceptDownloads: true,

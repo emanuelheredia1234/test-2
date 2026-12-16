@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url';
  *   APP_SECRET           master secret used to encrypt API keys, account passwords and the browser login state
  *   ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY (or GOOGLE_API_KEY)   provider keys (can also be entered in the UI)
  *   PUBLIC_BASE_URL      externally reachable origin, e.g. https://sell.example.com (auto-detected on Replit)
- *   CHROMIUM_PATH        Chromium/Chrome executable (auto-detected when unset)
+ *   CHROMIUM_PATH        Chromium/Chrome executable (auto-detected when unset; "bundled" forces the browser that
+ *                        ships with the app, which is also the fallback when the machine has none)
  *   BROWSER_CDP_URL      connect to a remote browser over CDP instead of launching a local one
  *   BROWSER_HEADLESS     "false" to launch a headed browser (needs a display); default true
  *   APP_NAME             display name (default "Rainmaker")
@@ -43,6 +44,8 @@ export interface Config {
   /** Origin configured through PUBLIC_BASE_URL or detected from Replit's environment; null when unknown. */
   publicBaseUrl: string | null;
   chromiumPath: string | null;
+  /** false: a wrong CHROMIUM_PATH is fatal instead of falling back to the automatic search (tests). Default true. */
+  chromiumFallback?: boolean;
   browserCdpUrl: string | null;
   browserHeadless: boolean;
   agentAutostart: boolean;

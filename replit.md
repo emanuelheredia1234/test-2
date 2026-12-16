@@ -24,10 +24,11 @@ WebSocket live view and the built dashboard on a single port.
    the published app. The server creates and upgrades its own tables on start; there is no migration command to run.
    Without `DATABASE_URL` it falls back to an embedded database on the local disk, which a published app loses on
    every redeploy.
-2. **Chromium.** The system package `chromium` from Nix (use the newest stable Nix channel available, so that the
-   browser is as recent as possible). The server finds `chromium` on `PATH`; `CHROMIUM_PATH` overrides the lookup.
-   Do not run `playwright install`. The browser code is tested against Chromium 131 and Chromium 158, so any
-   Chromium from the `stable-24_11` channel or newer is fine (this app runs on `stable-25_11`, Chromium 159).
+2. **Chromium.** Nothing to install. The app ships its own headless Chromium (the `@sparticuz/chromium` npm
+   package, unpacked into the temp folder on first use) and uses it whenever the machine has no browser, which is
+   the case inside a published Replit app: the Chromium in the workspace's `/repl/tools/bin` does not exist there,
+   and Nix packages did not reach the published machine either. Do not set `CHROMIUM_PATH` to a workspace or
+   `/nix/store` path; leave it unset (or set it to `bundled`). Do not run `playwright install`.
 3. **Secrets.**
    - `APP_SECRET`: a long random string. It encrypts the stored API keys, account passwords and browser logins, so it
      must stay the same for the life of the app.
@@ -45,11 +46,11 @@ Chromium launches, renders, takes a screenshot and streams a live-view frame, th
 build. Every `[FAIL]` line comes with a hint; fix those before publishing. `GET /healthz` answers `{"ok":true}` once
 the server is up.
 
-If the Chromium check fails:
-- "No Chromium browser was found": add the `chromium` Nix package, or set `CHROMIUM_PATH` to the executable.
-- Chromium starts but the check reports protocol errors: the Nix Chromium is older than version 131. Move to a
-  newer Nix channel; if none is available, install the `playwright-core` release that matches the installed
-  browser (`chromium --version` shows it).
+If the Browser check fails:
+- "The bundled browser could not be prepared": run `npm install` again (the `@sparticuz/chromium` package must be in
+  `node_modules`), and make sure the temp folder is writable and has about 300 MB free.
+- The browser unpacks but does not start: the log line names the missing library or the error. The bundled browser
+  needs only the C library of the machine; everything else comes with it.
 - As a last resort the owner can point the app at a hosted browser instead: the `BROWSER_CDP_URL` secret, or
   Settings, Browser in the dashboard.
 

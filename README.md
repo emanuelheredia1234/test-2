@@ -104,7 +104,7 @@ All optional except where noted.
 | `PORT`, `HOST` | Listen address (default `0.0.0.0:5000`). |
 | `PUBLIC_BASE_URL` | Public origin of the app, used in links. Detected automatically on Replit. |
 | `TRUST_PROXY` | How many reverse proxies sit in front of the app (default `1`, which fits Replit). Use `0` when clients connect directly. Login rate limits and visitor counts depend on it. |
-| `CHROMIUM_PATH` | Chromium executable, when it is not found automatically. |
+| `CHROMIUM_PATH` | Chromium executable, when it is not found automatically. The app ships its own headless Chromium and uses it when the machine has none (`bundled` forces it). |
 | `BROWSER_CDP_URL` | Use a remote browser over the DevTools protocol instead of a local Chromium. |
 | `DATA_DIR` | Local data directory (default `./.data`): browser profile and caches. |
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. |

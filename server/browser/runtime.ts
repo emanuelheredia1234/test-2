@@ -9,7 +9,8 @@ import { errorMessage, Mutex } from '../util/misc';
 import { shortError } from './act';
 import { storeDownload } from './downloads';
 import type { UrlGuard } from './guard';
-import { connectRemote, findChromium, launchLocal, proxyFromEnv, redactEndpoint, redactUrls, type LaunchedBrowser } from './launch';
+import { connectRemote, describeBrowserSearch, findChromium, launchLocal, proxyFromEnv, redactEndpoint, redactUrls, type LaunchedBrowser } from './launch';
+import { preparePortableChromium, type PortableBrowser } from './portable';
 import { BrowserSession, type Tab } from './session';
 import { backupState, loadBackup, markProfile, profileIsFresh, restoreState, STATE_BLOB } from './storage';
 
@@ -174,12 +175,31 @@ export class BrowserRuntime {
         launched = await connectRemote(cdpUrl, this.viewport);
         fresh = (await launched.context.cookies()).length === 0;
       } else {
-        const found = findChromium(this.opts.config.chromiumPath);
-        if (!found.path) throw new Error(found.error ?? 'No Chromium executable found.');
+        const fallback = this.opts.config.chromiumFallback !== false;
+        const found = findChromium(this.opts.config.chromiumPath, { fallback });
+        if (found.note) this.opts.log.warn(found.note);
+        let executablePath = found.path;
+        let portable: PortableBrowser | null = null;
+        if (!executablePath && (found.bundled || fallback)) {
+          // No browser on this machine (a published Replit app has none): use the one that ships with the app.
+          try {
+            portable = await preparePortableChromium();
+            executablePath = portable.path;
+            if (!found.bundled) this.opts.log.info(`no system Chromium found; using the bundled browser at ${portable.path}`);
+          } catch (err) {
+            this.opts.log.warn(`the bundled browser is not usable: ${errorMessage(err)}`);
+          }
+        }
+        if (!executablePath) {
+          // The dashboard shows the short reason; the server log says where the search looked.
+          this.opts.log.warn(`no Chromium found. ${describeBrowserSearch()}`);
+          throw new Error(found.error ?? 'No Chromium browser was found, and the bundled browser could not be started. See the server log.');
+        }
         mkdirSync(this.profileDir, { recursive: true });
         fresh = profileIsFresh(this.profileDir);
         launched = await launchLocal({
-          executablePath: found.path,
+          executablePath,
+          ...(portable ? { extraEnv: portable.env, extraArgs: portable.args } : {}),
           profileDir: this.profileDir,
           headless: this.opts.config.browserHeadless,
           viewport: this.viewport,
