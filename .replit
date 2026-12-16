@@ -7,10 +7,9 @@ channel = "stable-25_11"
 packages = ["chromium"]
 
 [deployment]
-# A Reserved VM stays on, which a 24/7 agent with a live browser needs. Autoscale pauses the app between requests.
 deploymentTarget = "vm"
 build = ["sh", "-c", "npm install && npm run build"]
-run = ["sh", "-c", "npm run start"]
+run = ["sh", "-c", '''echo '[env-check] PATH='$PATH; echo '[env-check] which:' $(which -a chromium 2>&1 | tr '\n' ' '); echo '[env-check] store:' $(ls -d /nix/store/*chrom* 2>/dev/null | head -20 | tr '\n' ' '); echo '[env-check] repl-tools:' $(ls /repl/tools/bin 2>&1 | head -5 | tr '\n' ' '); npm run start''']
 
 [workflows]
 runButton = "Project"
@@ -47,4 +46,3 @@ externalPort = 8080
 [userenv]
 
 [userenv.shared]
-CHROMIUM_PATH = "/nix/store/khk7xpgsm5insk81azy9d560yq4npf77-chromium-131.0.6778.204/bin/chromium"
