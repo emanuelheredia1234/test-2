@@ -62,13 +62,75 @@ function onPath(names: string[]): string | null {
   return null;
 }
 
+/** Places a system Chromium is commonly installed outside PATH (the last ones are Nix profile locations). */
+function wellKnownLocations(): string[] {
+  return [
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/google-chrome',
+    '/snap/bin/chromium',
+    path.join(os.homedir(), '.nix-profile', 'bin', 'chromium'),
+    '/nix/var/nix/profiles/default/bin/chromium',
+    '/run/current-system/sw/bin/chromium',
+  ];
+}
+
+const compareVersions = (a: string, b: string): number => {
+  const x = a.split('.').map(Number);
+  const y = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+};
+
+/**
+ * Chromium packages in a Nix store (`<hash>-chromium-<version>/bin/chromium`), newest version first. A published
+ * Replit app has the package from `[nix] packages` in its store even when the executable is not on PATH. The
+ * wrapped package is preferred; the bare `chromium-unwrapped` binary is the last resort.
+ */
+export function scanNixStore(root = '/nix/store'): string[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return [];
+  }
+  const found: { version: string; rank: number; file: string }[] = [];
+  for (const dir of entries) {
+    const wrapped = /^[a-z0-9]+-(?:ungoogled-)?chromium-(\d+(?:\.\d+)+)$/.exec(dir);
+    if (wrapped) {
+      const file = path.join(root, dir, 'bin', 'chromium');
+      if (isExecutable(file)) found.push({ version: wrapped[1] ?? '0', rank: 2, file });
+      continue;
+    }
+    const chrome = /^[a-z0-9]+-google-chrome-(\d+(?:\.\d+)+)$/.exec(dir);
+    if (chrome) {
+      const file = path.join(root, dir, 'bin', 'google-chrome-stable');
+      if (isExecutable(file)) found.push({ version: chrome[1] ?? '0', rank: 1, file });
+      continue;
+    }
+    const bare = /^[a-z0-9]+-chromium-unwrapped-(\d+(?:\.\d+)+)$/.exec(dir);
+    if (bare) {
+      const file = path.join(root, dir, 'libexec', 'chromium', 'chromium');
+      if (isExecutable(file)) found.push({ version: bare[1] ?? '0', rank: 0, file });
+    }
+  }
+  return found.sort((a, b) => b.rank - a.rank || compareVersions(b.version, a.version)).map((f) => f.file);
+}
+
 export interface ChromiumLookup {
   path: string | null;
   /** Human-readable reason when nothing usable was found. */
   error: string | null;
 }
 
-/** Resolve the Chromium executable: configured path, bundled installs, PATH, then Playwright's registry. */
+/**
+ * Resolve the Chromium executable: the configured path, bundled installs, PATH, common system locations, the Nix
+ * store, then Playwright's registry.
+ */
 export function findChromium(configured: string | null): ChromiumLookup {
   if (configured) {
     return isExecutable(configured)
@@ -79,6 +141,10 @@ export function findChromium(configured: string | null): ChromiumLookup {
   if (bundled) return { path: bundled, error: null };
   const system = onPath(['chromium', 'chromium-browser', 'google-chrome-stable', 'google-chrome']);
   if (system) return { path: system, error: null };
+  const known = wellKnownLocations().find(isExecutable);
+  if (known) return { path: known, error: null };
+  const nix = scanNixStore()[0];
+  if (nix) return { path: nix, error: null };
   try {
     const registry = chromium.executablePath();
     if (registry && existsSync(registry) && isExecutable(registry)) return { path: registry, error: null };
