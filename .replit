@@ -7,10 +7,9 @@ channel = "stable-25_11"
 packages = ["chromium"]
 
 [deployment]
-# A Reserved VM stays on, which a 24/7 agent with a live browser needs. Autoscale pauses the app between requests.
 deploymentTarget = "vm"
 build = ["sh", "-c", "npm install && npm run build"]
-run = ["sh", "-c", "npm run start"]
+run = ["sh", "-c", "npm run doctor || true; npm run start"]
 
 [workflows]
 runButton = "Project"
@@ -39,3 +38,11 @@ outputType = "webview"
 [[ports]]
 localPort = 5000
 externalPort = 80
+
+[[ports]]
+localPort = 8080
+externalPort = 8080
+
+[userenv]
+
+[userenv.shared]
